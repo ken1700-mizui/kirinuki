@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import os
 import re
 import shutil
+import subprocess
+import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -14,9 +17,9 @@ from . import learn, rights
 from .models import Permission, Piece, Project, Talent, Telop, UserError
 from .pipeline import DEFAULT_WHISPER, Worker
 from .store import Store, new_id
+from .watch import VIDEO_TYPES, Watcher
 
 HERE = Path(__file__).parent
-VIDEO_TYPES = {".mp4", ".mov", ".mkv", ".webm", ".m4v", ".ts", ".flv", ".avi"}
 LOCAL_HOST = re.compile(r"(127\.0\.0\.1|localhost)(:\d+)?")
 
 
@@ -81,6 +84,13 @@ class Settings(BaseModel):
     whisper: str | None = None
 
 
+class Watch(BaseModel):
+    on: bool
+    path: str = ""
+    use_ai: bool = True
+    per_day: int = Field(3, ge=1, le=20)
+
+
 class Switch(BaseModel):
     on: bool
 
@@ -100,10 +110,21 @@ def create_app(root: Path, start_worker: bool = True) -> FastAPI:
     store = Store(root)
     store.recover()
     worker = Worker(store)
+
+    def start(talent_id: str, video: Path, title: str, use_ai: bool, url: str = "", ended_at: str = "") -> str:
+        p = Project(id=new_id(), talent_id=talent_id, source_url=url, source_title=title, ended_at=ended_at,
+                    video_path=str(video.resolve()), use_ai=use_ai, status="error",
+                    created_at=datetime.now(timezone.utc).isoformat())
+        store.save(p)
+        worker.add(p.id, "make")
+        return p.id
+
+    watcher = Watcher(store, start, store.root.resolve().parent / "ここに動画を入れる")
     if start_worker:
         worker.start()
+        watcher.start()
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
-    app.state.store, app.state.worker = store, worker
+    app.state.store, app.state.worker, app.state.watcher = store, worker, watcher
 
     @app.middleware("http")
     async def only_this_page(request: Request, call_next):
@@ -143,7 +164,7 @@ def create_app(root: Path, start_worker: bool = True) -> FastAPI:
             "projects": [{"id": p.id, "title": p.source_title or "題名なし", "status": p.status, "step": p.step,
                           "progress": p.progress, "rendered": p.rendered, "created_at": p.created_at} for p in store.projects()],
             "rules": learned.get("rules", []), "learned_at": learned.get("at", ""), "learn_error": worker.learn_error,
-            "notes": learn.notes(store),
+            "notes": learn.notes(store), "watch": watcher.view(),
             "has_key": bool(settings.get("api_key")), "whisper": settings.get("whisper", DEFAULT_WHISPER),
         }
 
@@ -188,12 +209,23 @@ def create_app(root: Path, start_worker: bool = True) -> FastAPI:
             video = Path(n.path.strip().strip("\"'")).expanduser()
         if not n.upload and not n.path.strip() or not video.is_file():
             raise UserError("動画ファイルが見つかりません。")
-        p = Project(id=new_id(), talent_id=n.talent_id, source_url=n.source_url, source_title=n.source_title,
-                    ended_at=n.ended_at, video_path=str(video.resolve()), use_ai=n.use_ai, status="error",
-                    created_at=datetime.now(timezone.utc).isoformat())
-        store.save(p)
-        worker.add(p.id, "make")
-        return {"id": p.id}
+        return {"id": start(n.talent_id, video, n.source_title, n.use_ai, n.source_url, n.ended_at)}
+
+    @app.post("/api/watch")
+    def watch(w: Watch):
+        watcher.set(w.on, w.path, w.use_ai, w.per_day)
+        return watcher.view()
+
+    @app.post("/api/watch/open")
+    def open_folder():
+        folder = Path(watcher.options()["path"])
+        if not folder.is_dir():
+            raise UserError("フォルダが見つかりません。")
+        if os.name == "nt":
+            os.startfile(folder)
+        else:
+            subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", str(folder)])
+        return {"ok": True}
 
     @app.get("/api/projects/{pid}")
     def show(pid: str):
