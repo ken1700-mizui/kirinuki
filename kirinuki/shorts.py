@@ -445,6 +445,9 @@ def produce(src: Source, c: Candidate, render: Render) -> tuple[Short | None, fl
             short = convert(plan, scene)
             if problems := faults(short, src.segments, src.db):
                 past = [*past, (plan.model_dump_json(), problems)][-2:]
+                if last is None and short.pieces:  # 作れなかった理由を画面で見られるように残す
+                    short.verdict = Verdict(passed=False, summary="", scores={}, problems=problems)
+                    last = short
                 continue
             video = work / "try.mp4"
             render(short, video)

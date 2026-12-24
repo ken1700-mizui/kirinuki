@@ -45,7 +45,7 @@ video{display:block;width:100%;background:#000;border-radius:6px}.tall{width:210
 .scene .form{margin:10px 0 0;gap:12px 20px}
 .scene .check{font-weight:700}.score{margin-left:auto;font-variant-numeric:tabular-nums}
 .clip{display:grid;grid-template-columns:minmax(0,300px) minmax(0,1fr);gap:20px;padding:20px 0;border-top:1px solid var(--line)}.clip video{width:100%;aspect-ratio:9/16;background:#000;border-radius:6px}
-.clip h3{font-size:18px;line-height:1.5;margin:0 0 6px}.tel{display:grid;grid-template-columns:64px minmax(0,1fr) 130px;gap:8px;align-items:center;margin:4px 0}.tel input,.tel select{margin:0!important}
+.clip h3{font-size:18px;line-height:1.5;margin:0 0 6px}.tel{display:grid;grid-template-columns:64px minmax(0,1fr) 170px;gap:8px;align-items:center;margin:4px 0}.tel input,.tel select{margin:0!important}
 .times{display:grid;grid-template-columns:1fr 1fr;gap:12px}
 details{margin-top:10px}summary{cursor:pointer;min-height:44px;padding:8px 0}
 .cap{display:grid;grid-template-columns:76px 1fr;gap:8px;align-items:center;margin:4px 0}.cap input{margin:0!important}
@@ -221,7 +221,7 @@ const KIND=[['say','せりふ'],['big','大きいせりふ'],['note','状況の�
 function clip(s){const v=s.verdict,name=s.pieces[0].headline.join('')||'題名なし';return `<section class="clip" data-h="${s.id}"><div>${player('short-'+s.id,'')}</div><div>
   <h3>${esc(name)}</h3><p>${esc(s.premise)}</p>
   <label class="check"><input type="checkbox" data-e ${s.enabled?'checked':''}> 使う</label>
-  ${v?`<p class="sub">AIの審査：${v.passed?'合格':'不合格'}　${Object.entries(v.scores).map(([k,n])=>`${ITEM[k]||k} ${n}`).join('・')}</p>${!v.passed&&v.problems.length?`<ul class="sub">${v.problems.map(p=>`<li>${esc(p)}</li>`).join('')}</ul>`:''}`:'<p class="sub">AIなしで作ったため、審査はしていません。</p>'}
+  ${v?`<p class="sub">AIの審査：${v.passed?'合格':Object.keys(v.scores).length?'不合格':'形が整わず、審査に出せませんでした'}　${Object.entries(v.scores).map(([k,n])=>`${ITEM[k]||k} ${n}`).join('・')}</p>${!v.passed&&v.problems.length?`<ul class="sub">${v.problems.map(p=>`<li>${esc(p)}</li>`).join('')}</ul>`:''}`:'<p class="sub">AIなしで作ったため、審査はしていません。</p>'}
   <details><summary>題名と字幕を直す</summary>
   ${s.pieces.map((p,i)=>p.headline.length?`<label>題名 <span class="sub">改行で行を分けます（3行まで）</span><textarea rows="3" data-hl="${i}">${esc(p.headline.join('\n'))}</textarea></label>`:'').join('')}
   <label>赤くする言葉 <span class="sub">読点（、）で区切ります</span><input data-red value="${esc(s.red.join('、'))}"></label>
