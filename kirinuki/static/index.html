@@ -107,6 +107,7 @@ function home(){
       <label class="wide">元動画のURL<input id="surl" type="url" placeholder="https://"></label>
     </div>
     <label class="check"><input type="checkbox" id="noai"> AIなしで試す（声の大きい所を選ぶだけ。料金はかかりません）</label>
+    <p class="sub">AIには、文字起こしと候補の場面の静止画を送ります。料金は1本の配信で5〜25ドルほどの見込みです（計算上の値です）。</p>
     <div class="row" style="margin-top:14px"><button class="go big">下書きを作る</button><span id="up" class="sub"></span></div>
   </form>
   <h2>作った切り抜き</h2>
@@ -155,7 +156,7 @@ function talents(edit){
 
 function settings(){
   main.innerHTML=`<h1>設定と学習</h1>
-  <h2>ClaudeのAPIキー</h2><p class="sub">場面選びと毎日の見直しに使います。キーはこのパソコンの中だけに保存します。${state.has_key?'いまは登録ずみです。':''}</p>
+  <h2>ClaudeのAPIキー</h2><p class="sub">場面選び、ショート作りと審査、毎日の見直しに使います。キーはこのパソコンの中だけに保存します。${state.has_key?'いまは登録ずみです。':''}</p>
   <form id="kf" class="row"><label style="flex:1 1 320px">APIキー<input id="key" type="password" required autocomplete="off" placeholder="sk-ant-"></label><button class="go">保存する</button></form>
   <h2>文字起こし</h2><label>種類<select id="wh">${[['large-v3-turbo','正確（おすすめ）'],['medium','ふつう'],['small','速い（間違いが増えます）']].map(([v,n])=>`<option value="${v}" ${state.whisper===v?'selected':''}>${n}</option>`).join('')}</select></label>
   <h2>覚えた選び方</h2><p class="sub">下書きの画面で選んだ場面と外した場面を記録します。1日1回見直し、2本以上の動画で確かめられた好みだけを次に使います。書いた感想は、次の場面選びからすぐに使います。${state.learned_at?`前回の見直し：${new Date(state.learned_at).toLocaleString('ja-JP')}`:''}</p>
