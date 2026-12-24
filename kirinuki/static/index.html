@@ -93,13 +93,13 @@ $$('header [data-go]').forEach(b=>b.onclick=()=>go(b.dataset.go));
 function home(){
   const ts=state.talents;
   main.innerHTML=`<h1>配信から切り抜きの下書きを作る</h1>
-  ${ts.length?'':`<p class="note">先に「配信者の許可」で、使ってよい配信者を登録してください。</p>`}
+  ${ts.length?'':`<p class="note">先に「配信者の許可」で、配信者の名前を登録してください。</p>`}
   ${state.has_key?'':`<p class="note">ClaudeのAPIキーがまだ入っていません。「設定と学習」で入れるか、下の「AIなしで試す」を使ってください。</p>`}
   <form id="new">
     <label class="drop" id="drop">動画ファイル <span class="sub">ここに落とすか、選んでください</span><br><input type="file" id="file" accept="video/*,.mkv,.ts,.flv"></label>
     <details><summary>大きいファイルを写さずに使う</summary><label>ファイルの場所 <span class="sub">例：D:\\haishin\\1224.mp4</span><input id="path" autocomplete="off"></label></details>
     <div class="form">
-      <label>配信者<select id="talent" required><option value="">選んでください</option>${ts.map(t=>`<option value="${t.id}">${esc(t.name)}${t.blocked.length?'（許可が未確認）':''}</option>`).join('')}</select></label>
+      <label>配信者<select id="talent" required><option value="">選んでください</option>${ts.map(t=>`<option value="${t.id}">${esc(t.name)}${t.blocked.length?'（使えません）':''}</option>`).join('')}</select></label>
       <label>元の配信が終わった日時 <span class="sub">このパソコンの時刻で</span><input type="datetime-local" id="ended"></label>
       <label class="wide">元動画の題名<input id="stitle" maxlength="200"></label>
       <label class="wide">元動画のURL<input id="surl" type="url" placeholder="https://"></label>
@@ -130,8 +130,8 @@ function send(file){return new Promise((ok,ng)=>{
 const PERM=[['unknown','未確認'],['yes','許可あり'],['no','不可']];
 function talents(edit){
   const t=edit||{},pick=(k,l,h)=>`<label>${l} <span class="sub">${h}</span><select name="${k}">${PERM.map(([v,n])=>`<option value="${v}" ${(t[k]||'unknown')===v?'selected':''}>${n}</option>`).join('')}</select></label>`;
-  main.innerHTML=`<h1>配信者の許可</h1><p class="sub">本人か事務所の公式な文章、または本人の返事で確かめてから「許可あり」にしてください。</p>
-  ${state.talents.length?`<ul class="list">${state.talents.map(x=>`<li><button class="item" data-t="${x.id}"><span>${esc(x.name)}</span><span class="sub">${x.blocked.length?'まだ使えません':x.clips==='yes'&&x.monetize==='yes'?'すべて確認ずみ':'下書きまで作れます'}</span></button></li>`).join('')}</ul>`:''}
+  main.innerHTML=`<h1>配信者の許可</h1><p>公開しない練習なら、名前を登録するだけで下書きを作れます。許可は公開する前に確かめてください。</p><p class="sub">「許可あり」にするのは、本人か事務所の公式な文章、または本人の返事で確かめてからです。断られているものは「不可」にしてください。「動画ファイル」か「AIの利用」が不可なら下書きも止まり、「切り抜き」か「収益化」が不可なら公開用の書き出しだけが止まります。</p>
+  ${state.talents.length?`<ul class="list">${state.talents.map(x=>`<li><button class="item" data-t="${x.id}"><span>${esc(x.name)}</span><span class="sub">${x.blocked.length?'まだ使えません':['source','ai','clips','monetize'].every(k=>x[k]==='yes')?'すべて確認ずみ':'練習の下書きを作れます'}</span></button></li>`).join('')}</ul>`:''}
   <h2>${t.id?`${esc(t.name)}を直す`:'配信者を登録する'}</h2>
   <form id="tf"><div class="form">
     <label>名前<input name="name" required maxlength="100" value="${esc(t.name)}"></label>
@@ -154,9 +154,11 @@ function settings(){
   <h2>ClaudeのAPIキー</h2><p class="sub">場面選びと毎日の見直しに使います。キーはこのパソコンの中だけに保存します。${state.has_key?'いまは登録ずみです。':''}</p>
   <form id="kf" class="row"><label style="flex:1 1 320px">APIキー<input id="key" type="password" required autocomplete="off" placeholder="sk-ant-"></label><button class="go">保存する</button></form>
   <h2>文字起こし</h2><label>種類<select id="wh">${[['large-v3-turbo','正確（おすすめ）'],['medium','ふつう'],['small','速い（間違いが増えます）']].map(([v,n])=>`<option value="${v}" ${state.whisper===v?'selected':''}>${n}</option>`).join('')}</select></label>
-  <h2>覚えた選び方</h2><p class="sub">完成版を書き出すと、使った場面と外した場面を記録します。1日1回見直し、2本以上の動画で確かめられた好みだけを次に使います。${state.learned_at?`前回の見直し：${new Date(state.learned_at).toLocaleString('ja-JP')}`:''}</p>
+  <h2>覚えた選び方</h2><p class="sub">下書きの画面で選んだ場面と外した場面を記録します。1日1回見直し、2本以上の動画で確かめられた好みだけを次に使います。書いた感想は、次の場面選びからすぐに使います。${state.learned_at?`前回の見直し：${new Date(state.learned_at).toLocaleString('ja-JP')}`:''}</p>
   ${state.learn_error?`<p class="note">${esc(state.learn_error)}</p>`:''}
-  ${state.rules.length?`<ul class="list">${state.rules.map(r=>`<li><label class="check"><input type="checkbox" data-r="${r.id}" ${r.on?'checked':''}><span>${esc(r.rule)} <span class="sub">裏づけ ${r.count}件</span></span></label></li>`).join('')}</ul>`:'<p>まだありません。</p>'}`;
+  ${state.rules.length?`<ul class="list">${state.rules.map(r=>`<li><label class="check"><input type="checkbox" data-r="${r.id}" ${r.on?'checked':''}><span>${esc(r.rule)} <span class="sub">裏づけ ${r.count}件</span></span></label></li>`).join('')}</ul>`:'<p>まだありません。</p>'}
+  <h2>伝えた感想</h2>${state.notes.length?`<ul class="list">${state.notes.map(n=>`<li class="row"><span style="flex:1 1 300px">${esc(n.text)}</span><button data-n="${n.round}" aria-label="この感想を外す">外す</button></li>`).join('')}</ul>`:'<p>まだありません。</p>'}`;
+  $$('[data-n]').forEach(b=>b.onclick=guard(async()=>{await api('DELETE','notes/'+b.dataset.n);await go('settings');toast('外しました。')}));
   $('#kf').onsubmit=guard(async()=>{await api('POST','settings',{api_key:$('#key').value});await go('settings');toast('保存しました。')});
   $('#wh').onchange=guard(async e=>{await api('POST','settings',{whisper:e.target.value});toast('保存しました。次の動画から使います。')});
   $$('[data-r]').forEach(c=>c.onchange=guard(()=>api('POST','rules/'+c.dataset.r,{on:c.checked})))}
@@ -182,16 +184,19 @@ function editor(){
   <h2>1. 場面を選ぶ</h2><p>選んだ場面の合計 <strong id="sum"></strong> <span class="sub">（間を詰める前。目安は10〜20分）</span></p>
   <div id="scenes">${c.scenes.map(scene).join('')}</div>
   ${c.short?short():''}
-  <h2>2. 題名と概要欄</h2>
+  <h2>2. 感想を伝えて良くする</h2>
+  <label>良かった点・直したい点 <span class="sub">次の場面選びから使います。選び直すと、この欄は空に戻ります</span><textarea id="note" rows="3" maxlength="1000" placeholder="例：オチの後が長い。ゲームの場面より雑談を多めに。">${esc(c.note)}</textarea></label>
+  <div class="row" style="margin-top:12px"><button id="repick">感想を生かしてAIが選び直す</button><button id="draft">直した内容で下書きを作り直す</button></div>
+  <h2>3. 公開するときの題名と概要欄</h2>
   <label>題名<input id="title" maxlength="100" list="tl" value="${esc(c.title)}"></label><datalist id="tl">${c.titles.map(t=>`<option value="${esc(t)}">`).join('')}</datalist>
   ${c.titles.length>1?`<details><summary>ほかの題名案</summary>${c.titles.map(t=>`<button class="link" data-title="${esc(t)}">${esc(t)}</button><br>`).join('')}</details>`:''}
   <div class="form"><label class="wide">元動画の題名<input id="stitle" value="${esc(c.source_title)}"></label><label>元動画のURL<input id="surl" type="url" value="${esc(c.source_url)}"></label><label>元の配信が終わった日時<input id="ended" type="datetime-local" value="${local(c.ended_at)}"></label></div>
   <pre id="desc"></pre><button id="copy">概要欄をコピー</button>
-  <h2>3. 書き出す</h2><div id="stale"></div>
+  <h2>4. 公開用に書き出す</h2><div id="stale"></div>
   <label class="check"><input type="checkbox" id="rev" ${c.reviewed?'checked':''}> 字幕と場面を見直し、発言の意味が変わっていないことを確かめました</label>
   <div id="block"></div>
-  <div class="row"><button id="draft">下書きを作り直す</button><button class="go" id="final">完成版を書き出す</button><button class="link" id="del">この切り抜きを消す</button></div>`:'<button class="link" id="del">この切り抜きを消す</button>'}`;
-  if($('#retry'))$('#retry').onclick=guard(()=>start(!has?'make':c.job==='final'?'final':'draft'));
+  <div class="row"><button class="go" id="final">完成版を書き出す</button><button class="link" id="del">この切り抜きを消す</button></div>`:'<button class="link" id="del">この切り抜きを消す</button>'}`;
+  if($('#retry'))$('#retry').onclick=guard(()=>start(!has?'make':['final','repick'].includes(c.job)?c.job:'draft'));
   $('#del').onclick=guard(async()=>{if(!confirm('この切り抜きと書き出した動画を消します。元に戻せません。'))return;dirty=false;clearTimeout(saving);$$('video').forEach(v=>{v.removeAttribute('src');v.load()});try{await api('DELETE','projects/'+c.id)}catch(x){await project(c.id);throw x}await go('home')});
   if(!has)return;
   bind();refresh()}
@@ -223,13 +228,15 @@ function bind(){
   $('#ended').onchange=e=>{cur.ended_at=iso(e.target.value);touch()};
   $('#rev').onchange=guard(async e=>{const on=e.target.checked;if(on&&dirty){try{await save()}catch(x){$('#rev').checked=false;throw x}}cur.reviewed=on;touch()});
   $('#copy').onclick=guard(async()=>{await save();await navigator.clipboard.writeText(cur.description);toast('コピーしました。')});
+  $('#note').onchange=e=>{cur.note=e.target.value;touch()};
+  $('#repick').onclick=guard(()=>{if(confirm('場面・見出し・解説・ショートを選び直します。直した字幕は残ります。AIの料金がかかります。'))return start('repick')});
   $('#draft').onclick=guard(()=>start('draft'));$('#final').onclick=guard(()=>start('final'))}
 function caps(root){$$('[data-c]',root).forEach(el=>el.onchange=()=>{const id=el.dataset.c,l=lines.find(x=>x.id==id);
   if(el.value===l.text)delete cur.captions[id];else cur.captions[id]=el.value;$$(`[data-c="${id}"]`).forEach(o=>o.value=el.value);touch(true)})}
 function touch(content){if(content){cur.reviewed=false;$('#rev').checked=false}dirty=true;refresh();clearTimeout(saving);saving=setTimeout(()=>save().catch(x=>toast(x.message)),700)}
 function save(){clearTimeout(saving);return saves=saves.catch(()=>{}).then(put)}
 async function put(){if(!cur||!dirty)return;dirty=false;const c=cur;
-  try{const r=await api('PUT','projects/'+c.id,{scenes:c.scenes.map(({id,start,end,title,commentary,enabled})=>({id,start,end,title,commentary,enabled})),short:c.short,title:c.title,captions:c.captions,source_url:c.source_url,source_title:c.source_title,ended_at:c.ended_at,reviewed:c.reviewed,rev:c.rev});c.rev=r.rev;
+  try{const r=await api('PUT','projects/'+c.id,{scenes:c.scenes.map(({id,start,end,title,commentary,enabled})=>({id,start,end,title,commentary,enabled})),short:c.short,title:c.title,captions:c.captions,source_url:c.source_url,source_title:c.source_title,ended_at:c.ended_at,reviewed:c.reviewed,note:c.note,rev:c.rev});c.rev=r.rev;
     if(cur===c&&!dirty){for(const k of['blockers','description','stale','reviewed'])c[k]=r[k];refresh()}}catch(x){dirty=true;throw x}}
 async function start(kind){await save();await api('POST',`projects/${cur.id}/${kind}`);await go('project',cur.id)}
 function refresh(){if(!$('#sum'))return;

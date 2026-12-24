@@ -78,6 +78,9 @@ class Project(BaseModel):
     titles: list[str] = []
     title: str = ""
     captions: dict[str, str] = Field(default_factory=dict)  # 字幕番号 → 直した文
+    note: str = ""  # 下書きを見た感想。次の場面選びに使う
+    round: str = ""  # 場面を選ぶたびに変わる番号。判断と感想を回ごとに残す
+    judged: bool = False  # この回の場面を、人が直したか確認したか
     reviewed: bool = False
     job: str = ""  # 最後に頼んだ作業。やり直しで同じものを作る
     rev: int = 0  # 画面から保存した回数。古い画面での上書きを防ぐ

@@ -12,17 +12,21 @@ def is_url(text: str) -> bool:
 
 
 def start_blockers(t: Talent) -> list[str]:
-    """これがそろうまで、文字起こしも始めない。"""
+    """公開しない練習の下書きは、未確認でも作れる。はっきり断られているときだけ止める。"""
     out = []
-    if t.source != "yes":
-        out.append("動画ファイルを使う許可が確認できていません。")
-    if t.ai != "yes":
-        out.append("AIで処理してよいかが確認できていません（文字起こしもAIです）。")
+    if t.source == "no":
+        out.append("この配信者は、動画ファイルの利用が「不可」になっています。")
+    if t.ai == "no":
+        out.append("この配信者は、AIの利用が「不可」になっています（文字起こしもAIです）。")
     return out
 
 
 def export_blockers(t: Talent, p: Project, now: datetime | None = None) -> list[str]:
     out = start_blockers(t)
+    if t.source == "unknown":
+        out.append("動画ファイルを使う許可が確認できていません。")
+    if t.ai == "unknown":
+        out.append("AIで処理してよいかが確認できていません（文字起こしもAIです）。")
     if t.clips != "yes":
         out.append("切り抜きの許可が確認できていません。")
     if t.monetize != "yes":

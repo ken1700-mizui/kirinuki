@@ -117,11 +117,13 @@ def fit_short(start: float, end: float, headline: str, segments: list[Segment],
     return None
 
 
-def with_claude(segments: list[Segment], db: np.ndarray, title: str, talent: str, rules: list[str],
+def with_claude(segments: list[Segment], db: np.ndarray, title: str, talent: str, rules: list[str], notes: list[str],
                 api_key: str, measure_short: Callable[[float, float], float]) -> Selection:
     learned = "\n".join(f"- {r}" for r in rules)
     prompt = (f"配信者：{talent}\n配信の題名：{title}\n"
               + (f"\nこの編集者の好み（過去の採用・不採用から）\n{learned}\n" if learned else "")
+              + ("\n編集者の感想（新しいものほど下。同じ失敗をくり返さず、良かった点は続ける）\n"
+                 + "\n".join(f"- {n}" for n in notes) + "\n" if notes else "")
               + f"\n文字起こし\n<transcript>\n{script(segments, db)}\n</transcript>\n\n場面を選んでください。")
     picked, cost = ask(api_key, SYSTEM, prompt, Picked)
     scenes = valid_scenes(picked, segments)

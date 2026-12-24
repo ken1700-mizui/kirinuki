@@ -63,6 +63,7 @@ class Edit(BaseModel):
     source_title: str
     ended_at: str
     reviewed: bool
+    note: str = Field(max_length=1000)
     rev: int
 
 
@@ -132,6 +133,7 @@ def create_app(root: Path, start_worker: bool = True) -> FastAPI:
             "projects": [{"id": p.id, "title": p.source_title or "題名なし", "status": p.status, "step": p.step,
                           "progress": p.progress, "rendered": p.rendered, "created_at": p.created_at} for p in store.projects()],
             "rules": learned.get("rules", []), "learned_at": learned.get("at", ""), "learn_error": worker.learn_error,
+            "notes": learn.notes(store),
             "has_key": bool(settings.get("api_key")), "whisper": settings.get("whisper", DEFAULT_WHISPER),
         }
 
@@ -207,21 +209,27 @@ def create_app(root: Path, start_worker: bool = True) -> FastAPI:
             before = p.model_dump()
             p.scenes = [known[s.id].model_copy(update=s.model_dump()) for s in e.scenes]
             p.short, p.title, p.captions = e.short, e.title, e.captions
+            p.note = e.note
             p.source_url, p.source_title, p.ended_at = e.source_url, e.source_title, e.ended_at
             changed = any(before[k] != p.model_dump()[k] for k in ("scenes", "short", "captions"))
             # 中身を変えたら、確認のやり直しを求める
             p.reviewed = e.reviewed and not (changed and before["reviewed"])
             p.stale = p.stale or (changed and bool(p.rendered))
+            p.judged = p.judged or p.reviewed or before["scenes"] != p.model_dump()["scenes"]
 
-        return view(store.update(pid, change))
+        saved = store.update(pid, change)
+        learn.record(store, saved, store.segments(pid))
+        return view(saved)
 
     @app.post("/api/projects/{pid}/{kind}")
     def run(pid: str, kind: str):
         p = store.project(pid)
-        if kind not in ("make", "draft", "final"):
+        if kind not in ("make", "draft", "final", "repick"):
             raise UserError("その操作はできません。")
         if kind == "final" and (blocked := rights.export_blockers(store.talent(p.talent_id), p)):
             raise UserError(" ".join(blocked))
+        if p.status in ("queued", "running"):
+            raise UserError("いま作業中です。終わるまでお待ちください。")
         worker.add(pid, kind)
         return {"ok": True}
 
@@ -256,6 +264,11 @@ def create_app(root: Path, start_worker: bool = True) -> FastAPI:
             if s.whisper not in ("small", "medium", "large-v3-turbo"):
                 raise UserError("文字起こしの種類を選び直してください。")
             store.save_settings(whisper=s.whisper)
+        return {"ok": True}
+
+    @app.delete("/api/notes/{rid}")
+    def forget(rid: str):
+        learn.forget_note(store, rid)
         return {"ok": True}
 
     @app.post("/api/rules/{rid}")

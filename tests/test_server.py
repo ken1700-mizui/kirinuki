@@ -1,7 +1,9 @@
+import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
-from kirinuki.models import Project, Scene
+from kirinuki import media, render, selector
+from kirinuki.models import Project, Scene, Segment
 from kirinuki.server import create_app
 
 H = {"X-Kirinuki": "1"}
@@ -22,11 +24,11 @@ def test_other_sites_cannot_call_the_app(client):
     assert client.get("/").status_code == 200
 
 
-def test_unconfirmed_talent_is_refused(client, tmp_path):
+def test_refused_talent_is_stopped(client, tmp_path):
     video = tmp_path / "v.mp4"
     video.write_bytes(b"x")
-    r = client.post("/api/projects", json={"talent_id": talent(client), "path": str(video)}, headers=H)
-    assert r.status_code == 400 and "許可" in r.json()["error"]
+    r = client.post("/api/projects", json={"talent_id": talent(client, ai="no"), "path": str(video)}, headers=H)
+    assert r.status_code == 400 and "不可" in r.json()["error"]
 
 
 def test_upload_and_create(client):
@@ -55,7 +57,7 @@ def test_edit_after_review_needs_new_review_and_delete_keeps_original(client, tm
                 rendered="draft", reviewed=True, scenes=[Scene(id="s", start=0, end=20, title="t", enabled=True)])
     client.app.state.store.save(p)
     body = dict(scenes=[dict(id="s", start=0, end=30, title="t", commentary="", enabled=True)], short=None, title="",
-                captions={}, source_url="", source_title="", ended_at="", reviewed=True, rev=0)
+                captions={}, source_url="", source_title="", ended_at="", reviewed=True, note="", rev=0)
     got = client.put("/api/projects/" + p.id, json=body, headers=H).json()
     assert got["reviewed"] is False and got["stale"] is True and got["rev"] == 1
     stale = client.put("/api/projects/" + p.id, json=body, headers=H)
@@ -66,3 +68,48 @@ def test_edit_after_review_needs_new_review_and_delete_keeps_original(client, tm
     assert client.post(f"/api/projects/{p.id}/final", headers=H).status_code == 400
     assert client.delete("/api/projects/" + p.id, headers=H).status_code == 200
     assert video.exists() and client.get("/api/projects/" + p.id).status_code == 400
+
+
+def test_practice_loop_keeps_every_judgement(client, tmp_path, monkeypatch):
+    video = tmp_path / "v.mp4"
+    video.write_bytes(b"x")
+    pid = client.post("/api/projects", json={"talent_id": talent(client), "path": str(video)}, headers=H).json()["id"]
+    store, worker = client.app.state.store, client.app.state.worker
+    store.write(store.dir(pid) / "transcript.json", [Segment(id=0, start=0, end=20, text="a").model_dump()])
+    np.save(store.dir(pid) / "loudness.npy", np.zeros(200))
+    monkeypatch.setattr(media, "probe", lambda v: 100)
+    monkeypatch.setattr(render, "render", lambda *a: None)
+    given = []
+
+    def pick(segments, db, title, name, rules, notes, *rest):
+        given.append(notes)
+        scenes = [Scene(id=f"r{len(given)}", start=0, end=20, title="t", score=50)]
+        return selector.Selection(scenes, None, [], 0.5)
+
+    monkeypatch.setattr(selector, "with_claude", pick)
+    worker.run(pid, "make")
+
+    def save(enabled, note):
+        p = client.get(f"/api/projects/{pid}").json()
+        scenes = [{**{k: s[k] for k in ("id", "start", "end", "title", "commentary")}, "enabled": enabled} for s in p["scenes"]]
+        body = {**{k: p[k] for k in ("short", "title", "captions", "source_url", "source_title", "ended_at", "reviewed", "rev")},
+                "scenes": scenes, "note": note}
+        assert client.put(f"/api/projects/{pid}", json=body, headers=H).status_code == 200
+
+    def feedback():
+        return store.read(store.root / "feedback.json", [])
+
+    save(False, "雑談を多めに")
+    assert feedback()[0]["scenes"][0]["used"] is False  # ボタンを押さなくても残る
+    assert client.post(f"/api/projects/{pid}/final", headers=H).status_code == 400
+    assert client.post(f"/api/projects/{pid}/repick", headers=H).status_code == 200
+    monkeypatch.setattr(render, "render", lambda *a: 1 / 0)
+    worker.run(pid, "repick")
+    p = store.project(pid)
+    assert "雑談を多めに" in given[1][0] and p.note == ""
+    assert p.status == "error" and p.job == "draft"  # やり直しで選び直さず、二重に料金がかからない
+    save(True, "もっと短く")
+    assert [e["note"] for e in feedback()] == ["雑談を多めに", "もっと短く"]
+    assert [len(e["scenes"]) for e in feedback()] == [1, 0]  # 触っていない場面は判断に数えない
+    client.delete("/api/notes/" + p.round, headers=H)
+    assert len(client.get("/api/state").json()["notes"]) == 1 and store.project(pid).note == ""

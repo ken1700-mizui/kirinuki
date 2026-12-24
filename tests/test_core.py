@@ -21,9 +21,11 @@ def proj(**k):
     return Project(**{**base, **k})
 
 
-def test_unconfirmed_talent_cannot_start():
-    assert len(rights.start_blockers(Talent(id="t", name="n"))) == 2
-    assert rights.start_blockers(Talent(id="t", name="n", ai="yes", source="yes")) == []
+def test_practice_is_allowed_until_refused_but_final_needs_permission():
+    unknown = Talent(id="t", name="n")
+    assert rights.start_blockers(unknown) == []
+    assert len(rights.export_blockers(unknown, proj())) == 4
+    assert len(rights.start_blockers(Talent(id="t", name="n", ai="no", source="no"))) == 2
 
 
 @pytest.mark.parametrize("talent,project", [
@@ -137,7 +139,7 @@ def test_learning_needs_two_videos_and_three_scenes(tmp_path, monkeypatch):
     store.save_talent(Talent(id="t", name="n", ai="yes"))
     scenes = [Scene(id=str(i), start=0, end=30, title=f"t{i}", suggested=True) for i in range(3)]
     for pid in ("a" * 12, "b" * 12):
-        learn.record(store, proj(id=pid, scenes=scenes, captions={"0": "葛葉です"}), [seg(0, 0, 1, "くずはです")])
+        learn.record(store, proj(id=pid, judged=True, scenes=scenes, captions={"0": "葛葉です"}), [seg(0, 0, 1, "くずはです")])
     assert learn.due(store)
     answer = learn.Findings(rules=[learn.Finding(rule="良い", evidence=["A-1", "A-2", "B-1"]),
                                    learn.Finding(rule="1本だけ", evidence=["A-1", "A-2", "A-3"]),
@@ -168,6 +170,32 @@ def test_long_audio_is_split_at_quiet_points():
     assert parts[0][1] == pytest.approx(1171, abs=1)
     assert parts[-1][1] == 4000 and all(a[1] == b[0] for a, b in zip(parts, parts[1:]))
     assert max(b - a for a, b in parts) <= 1260
+
+
+def test_notes_are_used_right_away_and_reach_the_prompt(tmp_path, monkeypatch):
+    store = Store(tmp_path)
+    store.save_talent(Talent(id="t", name="n"))
+    learn.record(store, proj(note="オチの後が\n長い"), [])
+    assert learn.notes(store) == [{"round": "a" * 12, "text": "「題」の下書きを見て：オチの後が 長い"}]
+    seen = []
+    monkeypatch.setattr(selector, "ask", lambda *a: (seen.append(a[2]), (picked((0, 3, 50)), 0))[1])
+    s = [seg(i, i * 10, i * 10 + 9) for i in range(10)]
+    selector.with_claude(s, np.zeros(1000), "題", "n", [], [n["text"] for n in learn.notes(store)], "", lambda a, b: b - a)
+    assert "オチの後が 長い" in seen[0]
+    store.save_talent(Talent(id="t", name="n", ai="no"))
+    assert learn.notes(store) == []
+
+
+def test_records_from_the_first_version_still_work(tmp_path):
+    store = Store(tmp_path)
+    store.save_talent(Talent(id="t", name="n"))
+    old = {"project": "a" * 12, "talent": "t", "at": "2026-12-24T00:00:00+00:00", "scenes": [], "fixes": []}
+    store.write(tmp_path / "feedback.json", [old])
+    assert learn.notes(store) == [] and not learn.due(store) and learn.vocabulary(store, "t") == []
+    store.save(proj(note="長い"))
+    learn.record(store, proj(note="長い"), [])
+    learn.forget_note(store, "a" * 12)
+    assert learn.notes(store) == [] and store.project("a" * 12).note == ""
 
 
 def test_audio_that_ends_early_does_not_crash():

@@ -11,7 +11,7 @@ import numpy as np
 
 from . import learn, media, render, rights, selector, signals, timeline, transcribe
 from .models import Project, Segment, UserError
-from .store import Store
+from .store import Store, new_id
 
 log = logging.getLogger("kirinuki")
 DEFAULT_WHISPER = "large-v3-turbo"
@@ -64,9 +64,9 @@ class Worker:
             return
         try:
             self.step(pid, "準備しています", 0)
-            if kind == "make":
-                self.make(pid)
-            self.export(pid, draft=kind != "final")
+            if kind in ("make", "repick"):
+                self.make(pid, again=kind == "repick")
+            self.export(pid, draft=kind != "final", base=0.75 if kind in ("make", "repick") else 0.0)
         except Exception as e:
             log.exception("job %s", pid)
             text = str(e) if isinstance(e, UserError) else f"思わぬエラーで止まりました。「やり直す」を押してください。（{str(e)[-300:]}）"
@@ -91,7 +91,7 @@ class Worker:
             raise UserError("文字起こしがまだ終わっていません。")
         return self.store.segments(pid), np.load(path)
 
-    def make(self, pid: str) -> None:
+    def make(self, pid: str, again: bool = False) -> None:
         store, p = self.store, self.store.project(pid)
         talent, folder = store.talent(p.talent_id), store.dir(pid)
         if blocked := rights.start_blockers(talent):
@@ -130,7 +130,7 @@ class Worker:
             wav.unlink(missing_ok=True)
 
         segments, db = self.data(pid)
-        if not p.scenes:
+        if again or not p.scenes:
             self.step(pid, "見どころを選んでいます", 0.67)
             quiet, _, _ = signals.levels(db)
 
@@ -140,8 +140,9 @@ class Worker:
             def short_size(a: float, b: float) -> float:
                 return timeline.length(timeline.tighten(a, b, segments, db, quiet, 0.7, 0.2))
 
-            if p.use_ai:
-                got = selector.with_claude(segments, db, p.source_title, talent.name, learn.rules(store), self.key(), short_size)
+            if again or p.use_ai:
+                got = selector.with_claude(segments, db, p.source_title, talent.name, learn.rules(store),
+                                           [n["text"] for n in learn.notes(store)], self.key(), short_size)
             else:
                 got = selector.without_ai(segments, db, p.source_title or talent.name, short_size)
             selector.choose_draft(got.scenes, long_size)
@@ -150,10 +151,13 @@ class Worker:
                 q.scenes, q.short, q.titles = got.scenes, got.short, got.titles
                 q.title = got.titles[0] if got.titles else ""
                 q.cost_usd += got.cost
+                q.use_ai = q.use_ai or again
+                q.round, q.note, q.judged, q.reviewed = new_id(), "", False, False
+                q.job = "draft"  # この後で止まっても、やり直しでは選び直さず、動画だけを作る
 
             store.update(pid, fill)
 
-    def export(self, pid: str, draft: bool) -> None:
+    def export(self, pid: str, draft: bool, base: float) -> None:
         store, p = self.store, self.store.project(pid)
         talent = store.talent(p.talent_id)
         blocked = rights.start_blockers(talent) if draft else rights.export_blockers(talent, p)
@@ -165,16 +169,12 @@ class Worker:
             raise UserError("動画ファイルが見つかりません。移動か削除をしていないか確かめてください。")
         segments, db = self.data(pid)
         text = "下書きの動画を作っています" if draft else "完成版の動画を作っています"
-        base = 0.75 if draft and not p.rendered else 0.0
         self.step(pid, text, base)
         if not draft:
             quiet, _, _ = signals.levels(db)
             if p.short and timeline.length(timeline.tighten(p.short.start, p.short.end, segments, db, quiet, 0.7, 0.2)) > render.SHORT_MAX:
                 raise UserError("ショートが60秒を超えています。範囲を短くしてください。")
         render.render(p, segments, db, store.dir(pid), draft, lambda x: self.step(pid, text, base + (1 - base) * x))
-        if not draft:
-            learn.record(store, p, segments)
-
         def done(q: Project) -> None:
             q.status, q.step, q.progress = "ready", "できました", 1
             q.rendered, q.stale = "draft" if draft else "final", False
