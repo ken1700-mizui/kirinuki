@@ -60,12 +60,13 @@ class Watcher:
         self.sizes: dict[str, tuple[int, int, float]] = {}
         self.waiting: list[str] = []
         self.problems: list[str] = []
+        self.failed: list[str] = []
 
     def options(self) -> dict:
         return {"on": False, "path": str(self.home), "use_ai": True, "per_day": 3, **self.store.settings().get("watch", {})}
 
     def view(self) -> dict:
-        return {**self.options(), "today": self.today(), "waiting": self.waiting, "problems": self.problems}
+        return {**self.options(), "today": self.today(), "waiting": self.waiting, "problems": [*self.problems, *self.failed]}
 
     def today(self) -> int:
         day = datetime.now().astimezone().date().isoformat()
@@ -134,15 +135,18 @@ class Watcher:
         found = [(f, only) for f in self.videos(root)]
         for name, talent in names.items():
             found += [(f, talent) for f in self.videos(root / name)]
+        self.misplaced(root, names, problems)
         record = self.record()
         seen = record.get("seen", {})
+        # 1本ずつ頼む。止めたときや閉じたときに、頼みすぎた分の料金や、やり残しを出さない
+        busy = any(p.status in ("queued", "running") for p in self.store.projects())
         sizes: dict[str, tuple[int, int, float]] = {}
         for path, talent in found:
             try:
                 info = path.stat()
             except OSError:
                 continue
-            key = f"{path.relative_to(root).as_posix()}|{info.st_size}"
+            key = f"{info.st_size}|{info.st_mtime_ns}"  # 名前や場所を変えても、同じ動画とわかる
             if key in seen:
                 continue
             if talent is None:
@@ -154,15 +158,37 @@ class Watcher:
             last = self.sizes.get(key)
             since = last[2] if last and last[:2] == (info.st_size, info.st_mtime_ns) else now
             sizes[key] = (info.st_size, info.st_mtime_ns, since)
-            if not info.st_size or now - since < QUIET or self.today() >= opt["per_day"] or in_use(path):
+            if not info.st_size or now - since < QUIET or busy or self.today() >= opt["per_day"] or in_use(path):
                 waiting.append(path.name)
                 continue
-            pid = self.create(talent.id, path, path.stem, opt["use_ai"])
-            seen[key] = pid
+            seen[key] = path.name
             days = [*record.get("days", []), datetime.now().astimezone().date().isoformat()][-100:]
             record = {"seen": seen, "days": days}
-            self.store.write(self.store.root / "watch.json", record)
+            busy = True
+            # 記録できないまま始めると、同じ動画に何度も料金がかかる。必ず先に書く
+            try:
+                self.store.write(self.store.root / "watch.json", record)
+            except OSError:
+                log.exception("watch")
+                problems.append("記録を保存できないため、作り始めていません。空き容量を確かめてください。")
+                break
+            try:
+                self.create(talent.id, path, path.stem, opt["use_ai"])
+            except Exception:
+                log.exception("watch")
+                self.failed.append(f"「{path.name}」を始められませんでした。「動画を入れる」から作ってください。")
         self.sizes = sizes
+
+    def misplaced(self, root: Path, names: dict[str, Talent], problems: list[str]) -> None:
+        known = {n.casefold() for n in names}
+        for d in sorted(f for f in root.iterdir() if f.is_dir() and not f.name.startswith(".")):
+            if d.name.casefold() not in known:
+                if self.videos(d):
+                    problems.append(f"「{d.name}」は登録した配信者の名前と違うので、中の動画を見ていません。")
+                continue
+            for inner in sorted(f for f in d.iterdir() if f.is_dir() and not f.name.startswith(".")):
+                if self.videos(inner):
+                    problems.append(f"「{d.name}」の中の「{inner.name}」にある動画は見ていません。「{d.name}」に直接入れてください。")
 
     @staticmethod
     def videos(folder: Path) -> list[Path]:

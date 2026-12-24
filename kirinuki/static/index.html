@@ -127,15 +127,16 @@ function home(){
     // 何本か一度に入れたときは、順番に作る。題名は後から直せるよう、ファイル名を入れておく
     for(const [i,f] of files.entries()){$('#up').textContent=`${i+1}/${files.length}本目`;await api('POST','projects',{...body,upload:await send(f),source_title:f.name.replace(/\.\w+$/,''),source_url:'',ended_at:''})}
     await go('home');toast(`${files.length}本を順番に作ります。`)})}
-function made(){$('#made').innerHTML=state.projects.length?`<ul class="list">${state.projects.map(p=>`<li><button class="item" data-p="${p.id}"><span>${esc(p.title)}</span><span class="sub">${p.status==='ready'?(p.rendered==='final'?'完成版あり':'下書きあり'):p.status==='running'?`${STATUS.running} ${Math.round(p.progress*100)}%`:STATUS[p.status]}</span></button></li>`).join('')}</ul>`:'<p class="sub">まだありません。最初の動画を入れてください。</p>';
+let shown='';
+function made(){shown=JSON.stringify(state.projects);$('#made').innerHTML=state.projects.length?`<ul class="list">${state.projects.map(p=>`<li><button class="item" data-p="${p.id}"><span>${esc(p.title)}</span><span class="sub">${p.status==='ready'?(p.rendered==='final'?'完成版あり':'下書きあり'):p.status==='running'?`${STATUS.running} ${Math.round(p.progress*100)}%`:STATUS[p.status]}</span></button></li>`).join('')}</ul>`:'<p class="sub">まだありません。最初の動画を入れてください。</p>';
   $$('[data-p]').forEach(b=>b.onclick=()=>go('project',b.dataset.p))}
 // 自動で作っている間も、一覧と見張りの様子を新しくする。入力中の欄には触らない
 function poll(){clearTimeout(timer);timer=setTimeout(async()=>{if(view!=='home')return;
-  try{const n=await api('GET','state');if(view!=='home')return;const old=JSON.stringify(state.projects);state=n;
-    if(JSON.stringify(n.projects)!==old&&!$('#made').contains(document.activeElement))made();watchNow()}catch{}
+  try{const n=await api('GET','state');if(view!=='home')return;state=n;
+    if(JSON.stringify(n.projects)!==shown&&!$('#made').contains(document.activeElement))made();watchNow()}catch{if(view==='home'&&$('#watchnow'))$('#watchnow').innerHTML='<p class="note">アプリにつながりません。黒い画面が開いているか確かめてください。閉じている間は見張れません。</p>'}
   if(view==='home')poll()},5000)}
 function watchNow(){const w=state.watch,box=$('#watchnow');if(!box)return;
-  const html=w.on?`<p><strong>見張っています。</strong>今日は${w.today}本作りました（1日${w.per_day}本まで）。</p>${w.waiting.length?`<p class="sub">待っている動画：${w.waiting.map(esc).join('、')}</p>`:''}${w.problems.length?`<div class="note"><ul>${w.problems.map(x=>`<li>${esc(x)}</li>`).join('')}</ul></div>`:''}`:'<p>いまは使っていません。</p>';
+  const html=w.on?`<p><strong>見張っています。</strong>今日は${w.today}本に取りかかりました（1日${w.per_day}本まで）。</p><p class="sub">黒い画面を開いている間だけ動きます。1本ずつ順番に作ります。${w.today>=w.per_day?'今日の分は終わりました。残りは明日作ります。':''}</p>${w.waiting.length?`<p class="sub">待っている動画：${w.waiting.map(esc).join('、')}</p>`:''}${w.problems.length?`<div class="note"><ul>${w.problems.map(x=>`<li>${esc(x)}</li>`).join('')}</ul></div>`:''}`:'<p>いまは使っていません。</p>';
   if(box.innerHTML!==html)box.innerHTML=html}
 function watchForm(){const w=state.watch;
   $('#watch').innerHTML=`<p>決めたフォルダに動画を入れると、自動で下書きまで作ります。中に配信者ごとのフォルダができるので、その人のフォルダに入れてください。</p>
@@ -149,9 +150,11 @@ function watchForm(){const w=state.watch;
   watchNow();
   const put=async on=>{state.watch=await api('POST','watch',{on,path:$('#wpath').value,use_ai:$('#wai').checked,per_day:Number($('#wday').value)});watchForm()};
   $('#wf').onsubmit=guard(async()=>{if(!state.talents.length)throw Error('先に「配信者の許可」で、配信者の名前を登録してください。');
-    const n=Number($('#wday').value);if($('#wai').checked&&!confirm(`動画が入るたびに、確認なしでAIの料金がかかります。1本5〜25ドルほどの見込みで、1日に最大${n}本（${n*5}〜${n*25}ドルほど）です。すでに入っている動画も作ります。始めますか？`))return;
+    const n=Number($('#wday').value);
+    if($('#wai').checked&&!state.has_key&&!confirm('APIキーがこのアプリに入っていません。パソコン側で設定ずみなら、このまま進めますか？'))return;
+    if($('#wai').checked&&!confirm(`動画が入るたびに、確認なしでAIの料金がかかります。1本5〜25ドルほどの見込みで、1日に最大${n}本（${n*5}〜${n*25}ドルほど）です。すでに入っている動画も作ります。始めますか？`))return;
     await put(true);toast('見張りを始めました。')});
-  if(w.on){$('#wopen').onclick=guard(()=>api('POST','watch/open'));$('#woff').onclick=guard(async()=>{await put(false);toast('止めました。作業中のものは最後まで作ります。')})}}
+  if(w.on){$('#wopen').onclick=guard(()=>api('POST','watch/open'));$('#woff').onclick=guard(async()=>{const {path,use_ai,per_day}=state.watch;state.watch=await api('POST','watch',{on:false,path,use_ai,per_day});watchForm();toast('止めました。いま作っている1本は最後まで作ります。')})}}
 function send(file){return new Promise((ok,ng)=>{
   const x=new XMLHttpRequest();x.open('PUT','/api/upload?name='+encodeURIComponent(file.name));x.setRequestHeader('X-Kirinuki','1');
   x.upload.onprogress=e=>{const u=$('#up');if(u)u.textContent=`動画を読み込んでいます ${Math.round(e.loaded/e.total*100)}%`};

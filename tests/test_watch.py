@@ -64,9 +64,46 @@ def test_daily_limit_and_problems_are_shown(app, client, tmp_path):
     w.tick(0)
     w.tick(100)
     w.tick(200)
+    assert names(client) == ["0"]  # 作り終わるまで次を頼まない
+    p = app.state.store.projects()[0]
+    app.state.store.update(p.id, lambda q: setattr(q, "status", "ready"))
+    w.tick(300)
+    app.state.store.update(app.state.store.projects()[0].id, lambda q: setattr(q, "status", "ready"))
+    w.tick(400)
     state = client.get("/api/state").json()["watch"]
     assert names(client) == ["0", "1"] and state["today"] == 2 and state["waiting"] == ["2.mp4"]
     assert "名前のフォルダ" in state["problems"][0] and "不可" in state["problems"][1]
+
+
+def test_no_repeat_when_record_fails_or_file_moves(app, client, tmp_path, monkeypatch):
+    store, box, w = app.state.store, tmp_path / "箱", app.state.watcher
+    store.save_talent(Talent(id="a" * 12, name="甲"))
+    on(client, box)
+    (box / "甲" / "1.mp4").write_bytes(b"x")
+    write = store.write
+
+    def broken(path, *a, **k):
+        if path.name == "watch.json":
+            raise PermissionError
+        write(path, *a, **k)
+
+    monkeypatch.setattr(store, "write", broken)
+    for t in (0, 100, 200, 300):
+        w.tick(t)
+    assert names(client) == [] and "記録" in w.problems[0]
+    monkeypatch.setattr(store, "write", write)
+    w.tick(400)
+    w.tick(500)
+    assert names(client) == ["1"]
+    store.update(store.projects()[0].id, lambda q: setattr(q, "status", "ready"))
+    (box / "甲" / "1.mp4").rename(box / "甲" / "改名.mp4")
+    (box / "甲" / "中").mkdir()
+    (box / "甲" / "中" / "2.mp4").write_bytes(b"x")
+    (box / "知らない人").mkdir()
+    (box / "知らない人" / "3.mp4").write_bytes(b"x")
+    w.tick(600)
+    w.tick(700)
+    assert names(client) == ["1"] and len(w.problems) == 2
 
 
 def test_off_or_missing_folder_does_nothing(app, client, tmp_path):
