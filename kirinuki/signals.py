@@ -29,5 +29,6 @@ def levels(db: np.ndarray) -> tuple[float, float, float]:
     """（静か、大きい、とても大きい）の境目。その配信のふだんの音量を基準にする。"""
     if not len(db):
         return -60.0, 0.0, 0.0
-    typical = float(np.percentile(db, 50))
-    return typical - 8, float(np.percentile(db, 90)), float(np.percentile(db, 98))
+    typical, loud, very = (float(np.percentile(db, q)) for q in (50, 90, 98))
+    # 半分以上が無音の配信では、真ん中の値が無音そのものになるので、大きい声からの差でも見る
+    return max(typical - 8, very - 30), loud, very

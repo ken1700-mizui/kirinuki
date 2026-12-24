@@ -3,7 +3,7 @@ from datetime import datetime, timedelta, timezone
 import numpy as np
 import pytest
 
-from kirinuki import learn, rights, selector, subtitles, timeline, transcribe
+from kirinuki import learn, rights, selector, signals, subtitles, timeline, transcribe
 from kirinuki.models import Project, Scene, Segment, Talent, UserError, Word
 from kirinuki.store import Store
 
@@ -56,6 +56,15 @@ def test_tighten_cuts_only_quiet_gaps():
     assert timeline.length(cuts) == pytest.approx(20.7, abs=0.1)
     assert timeline.to_output(10, cuts) == pytest.approx(5.7, abs=0.1)
     assert timeline.to_output(7, cuts) == pytest.approx(cuts[0][1])
+
+
+def test_short_laugh_in_a_long_pause_is_kept():
+    db = np.full(700, -70.0)
+    db[:50] = db[650:] = -20
+    db[300:320] = -20  # 30〜32秒に、文字にならない笑い声
+    cuts = timeline.tighten(0, 70, [seg(0, 0, 5), seg(1, 65, 70)], db, quiet=-40)
+    assert len(cuts) == 3 and cuts[1][0] < 30 and cuts[1][1] > 32
+    assert timeline.length(cuts) < 15
 
 
 def test_captions_escape_commands_and_follow_edits():
@@ -111,8 +120,13 @@ def test_transcript_loops_are_removed():
 
 def test_interrupted_job_is_marked(tmp_path):
     store = Store(tmp_path)
-    store.save(proj(status="running"))
+    store.save(proj(status="running", video_path="/old/place/keep.mp4"))
+    (store.dir("a" * 12) / "tmpabc").mkdir()
+    for name in ("keep.mp4", "orphan.mp4"):
+        (tmp_path / "uploads" / name).write_bytes(b"x")
     store.recover()
+    assert [f.name for f in (tmp_path / "uploads").iterdir()] == ["keep.mp4"]
+    assert not (store.dir("a" * 12) / "tmpabc").exists()
     assert store.projects()[0].status == "error"
     with pytest.raises(UserError):
         store.project("../../etc")
@@ -120,6 +134,7 @@ def test_interrupted_job_is_marked(tmp_path):
 
 def test_learning_needs_two_videos_and_three_scenes(tmp_path, monkeypatch):
     store = Store(tmp_path)
+    store.save_talent(Talent(id="t", name="n", ai="yes"))
     scenes = [Scene(id=str(i), start=0, end=30, title=f"t{i}", suggested=True) for i in range(3)]
     for pid in ("a" * 12, "b" * 12):
         learn.record(store, proj(id=pid, scenes=scenes, captions={"0": "葛葉です"}), [seg(0, 0, 1, "くずはです")])
@@ -127,7 +142,8 @@ def test_learning_needs_two_videos_and_three_scenes(tmp_path, monkeypatch):
     answer = learn.Findings(rules=[learn.Finding(rule="良い", evidence=["A-1", "A-2", "B-1"]),
                                    learn.Finding(rule="1本だけ", evidence=["A-1", "A-2", "A-3"]),
                                    learn.Finding(rule="作り話", evidence=["Z-1", "Z-2", "B-1"])])
-    monkeypatch.setattr(learn, "ask", lambda *a: (answer, 0))
+    prompts = []
+    monkeypatch.setattr(learn, "ask", lambda *a: (prompts.append(a[2]), (answer, 0))[1])
     learn.study(store, "")
     assert learn.rules(store) == ["良い"]
     assert not learn.due(store)
@@ -137,7 +153,12 @@ def test_learning_needs_two_videos_and_three_scenes(tmp_path, monkeypatch):
     data["rules"][0]["on"] = False
     store.write(tmp_path / "learned.json", data)
     learn.study(store, "")
-    assert learn.rules(store) == []
+    assert learn.rules(store) == [] and "人が止めた選び方\n良い" in prompts[-1]
+    # AIの許可が取り消された配信者の記録は送らない
+    store.save_talent(Talent(id="t", name="n", ai="no"))
+    learn.study(store, "")
+    assert len(prompts) == 2
+
 
 
 def test_long_audio_is_split_at_quiet_points():
@@ -147,3 +168,18 @@ def test_long_audio_is_split_at_quiet_points():
     assert parts[0][1] == pytest.approx(1171, abs=1)
     assert parts[-1][1] == 4000 and all(a[1] == b[0] for a, b in zip(parts, parts[1:]))
     assert max(b - a for a, b in parts) <= 1260
+
+
+def test_audio_that_ends_early_does_not_crash():
+    assert transcribe.pieces(np.zeros(6000), 4000) == [(0, 4000)]
+
+
+def test_silence_is_found_even_when_most_of_the_stream_is_quiet():
+    db = np.full(1000, -100.0)
+    db[:300] = -20
+    assert -100 < signals.levels(db)[0] < -20
+
+
+def test_long_shout_is_not_split_into_single_characters():
+    lines = subtitles.wrap("やった" + "ー" * 14, 11).split(r"\N")
+    assert len(lines) == 2 and min(map(len, lines)) >= 6

@@ -18,21 +18,25 @@ def ask(api_key: str, system: str, prompt: str, shape: type[T]) -> tuple[T, floa
     try:
         client = anthropic.Anthropic(api_key=api_key) if api_key else anthropic.Anthropic()
         for _ in range(2):
-            try:
-                with client.beta.messages.stream(
-                    model=MODEL, max_tokens=64000, system=system,
-                    messages=[{"role": "user", "content": prompt}],
-                    output_format=shape, output_config={"effort": "high"},
-                    betas=["server-side-fallback-2026-07-01"], fallbacks="default",
-                ) as stream:
-                    reply = stream.get_final_message()
-            except ValidationError:
-                continue
+            with client.beta.messages.stream(
+                model=MODEL, max_tokens=64000, system=system,
+                messages=[{"role": "user", "content": prompt}],
+                output_config={"effort": "high", "format": {"type": "json_schema", "schema": anthropic.transform_schema(shape)}},
+                betas=["server-side-fallback-2026-07-01"], fallbacks="default",
+            ) as stream:
+                reply = stream.get_final_message()
             cost += reply.usage.input_tokens * PRICE_IN + reply.usage.output_tokens * PRICE_OUT
             if reply.stop_reason == "refusal":
                 raise UserError("AIがこの内容の処理を断りました。別の動画で試してください。")
-            if reply.stop_reason == "end_turn" and reply.parsed_output is not None:
-                return reply.parsed_output, cost
+            if reply.stop_reason != "end_turn":
+                continue
+            # 途中で別のモデルに引き継がれると、答えが分かれて届くことがある
+            texts = [b.text for b in reply.content if b.type == "text"]
+            for text in ("".join(texts), *texts[-1:]):
+                try:
+                    return shape.model_validate_json(text), cost
+                except ValidationError:
+                    pass
     except anthropic.AuthenticationError as e:
         raise UserError("ClaudeのAPIキーが正しくありません。設定を確かめてください。") from e
     except anthropic.PermissionDeniedError as e:

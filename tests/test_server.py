@@ -42,6 +42,7 @@ def test_upload_and_create(client):
 
 def test_key_is_never_returned(client):
     client.post("/api/settings", json={"api_key": "sk-secret"}, headers=H)
+    client.post("/api/settings", json={"api_key": " "}, headers=H)  # 空で保存しても消えない
     r = client.get("/api/state")
     assert r.json()["has_key"] and "sk-secret" not in r.text
 
@@ -54,9 +55,12 @@ def test_edit_after_review_needs_new_review_and_delete_keeps_original(client, tm
                 rendered="draft", reviewed=True, scenes=[Scene(id="s", start=0, end=20, title="t", enabled=True)])
     client.app.state.store.save(p)
     body = dict(scenes=[dict(id="s", start=0, end=30, title="t", commentary="", enabled=True)], short=None, title="",
-                captions={}, source_url="", source_title="", ended_at="", reviewed=True)
+                captions={}, source_url="", source_title="", ended_at="", reviewed=True, rev=0)
     got = client.put("/api/projects/" + p.id, json=body, headers=H).json()
-    assert got["reviewed"] is False and got["stale"] is True
+    assert got["reviewed"] is False and got["stale"] is True and got["rev"] == 1
+    stale = client.put("/api/projects/" + p.id, json=body, headers=H)
+    assert stale.status_code == 400 and "古く" in stale.json()["error"]
+    body["rev"] = 1
     body["scenes"][0]["end"] = 500
     assert client.put("/api/projects/" + p.id, json=body, headers=H).status_code == 400
     assert client.post(f"/api/projects/{p.id}/final", headers=H).status_code == 400

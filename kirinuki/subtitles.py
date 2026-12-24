@@ -33,11 +33,13 @@ def wrap(text: str, chars: int) -> str:
     text = safe(text)
     while len(text) > chars:
         rows = -(-len(text) // chars)
-        cut = min(chars, -(-len(text) // rows))
+        full = cut = min(chars, -(-len(text) // rows))
         while cut < chars and text[cut] in NO_LINE_START:
             cut += 1
         while cut > 1 and text[cut] in NO_LINE_START:
             cut -= 1
+        if text[cut] in NO_LINE_START or cut < (full + 1) // 2:  # 「やったーーー」のように続くとき
+            cut = full
         lines.append(text[:cut].strip())
         text = text[cut:].strip()
     return r"\N".join([*lines, text])

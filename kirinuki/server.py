@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 import shutil
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -62,6 +63,7 @@ class Edit(BaseModel):
     source_title: str
     ended_at: str
     reviewed: bool
+    rev: int
 
 
 class Settings(BaseModel):
@@ -71,6 +73,17 @@ class Settings(BaseModel):
 
 class Switch(BaseModel):
     on: bool
+
+
+def remove(path: Path) -> None:
+    """Windowsでは再生中の動画を消せないので、閉じられるまで少し待つ。"""
+    for _ in range(10):
+        try:
+            shutil.rmtree(path) if path.is_dir() else path.unlink(missing_ok=True)
+            return
+        except PermissionError:
+            time.sleep(0.3)
+    raise UserError("動画を開いているため消せませんでした。再生を止めて、少し待ってからもう一度押してください。")
 
 
 def create_app(root: Path, start_worker: bool = True) -> FastAPI:
@@ -184,11 +197,13 @@ def create_app(root: Path, start_worker: bool = True) -> FastAPI:
             if p.status in ("queued", "running"):
                 raise UserError("いま作業中です。終わるまでお待ちください。")
             known = {s.id: s for s in p.scenes}
-            if {s.id for s in e.scenes} != set(known) or len(e.scenes) != len(known):
+            if e.rev != p.rev or {s.id for s in e.scenes} != set(known) or len(e.scenes) != len(known):
                 raise UserError("画面が古くなっています。読み込み直してください。")
             for s in [*e.scenes, *([e.short] if e.short else [])]:
                 if not 0 <= s.start < s.end <= p.duration + 1 or s.end - s.start < 1:
-                    raise UserError("場面の開始と終わりの時刻を確かめてください。")
+                    name = getattr(s, "title", "") or "ショート"
+                    raise UserError(f"「{name}」の始まりと終わりの時刻を確かめてください。")
+            p.rev += 1
             before = p.model_dump()
             p.scenes = [known[s.id].model_copy(update=s.model_dump()) for s in e.scenes]
             p.short, p.title, p.captions = e.short, e.title, e.captions
@@ -215,11 +230,15 @@ def create_app(root: Path, start_worker: bool = True) -> FastAPI:
         p = store.project(pid)
         if p.status in ("queued", "running"):
             raise UserError("いま作業中です。終わるまでお待ちください。")
-        shutil.rmtree(store.dir(pid))
-        video = Path(p.video_path)
+        folder, video = store.dir(pid), Path(p.video_path)
         # 消すのはアプリが写した動画だけ。場所を指定した元のファイルには触らない
+        files = [f for f in folder.iterdir() if f.name != "project.json"]
         if video.parent == (store.root / "uploads").resolve():
-            video.unlink(missing_ok=True)
+            files.append(video)
+        # 途中で止まっても一覧に残り、もう一度消せるよう、project.jsonは最後にする
+        for f in [*files, folder / "project.json"]:
+            remove(f)
+        shutil.rmtree(folder, ignore_errors=True)
         return {"ok": True}
 
     @app.get("/api/projects/{pid}/video/{name}")
@@ -231,7 +250,7 @@ def create_app(root: Path, start_worker: bool = True) -> FastAPI:
 
     @app.post("/api/settings")
     def settings(s: Settings):
-        if s.api_key is not None:
+        if s.api_key and s.api_key.strip():
             store.save_settings(api_key=s.api_key.strip())
         if s.whisper is not None:
             if s.whisper not in ("small", "medium", "large-v3-turbo"):

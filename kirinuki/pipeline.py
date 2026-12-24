@@ -33,6 +33,7 @@ class Worker:
         def mark(p: Project) -> None:
             if p.status in ("queued", "running"):
                 raise UserError("いま作業中です。終わるまでお待ちください。")
+            p.job = kind
             p.status, p.step, p.progress, p.error = "queued", "順番待ち", 0, ""
 
         self.store.update(pid, mark)

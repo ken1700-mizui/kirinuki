@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import wave
 from pathlib import Path
 from typing import Callable
@@ -25,7 +26,7 @@ def clean(raw: list[Segment]) -> list[Segment]:
 def pieces(db: np.ndarray, duration: float, size: float = 1200, look: float = 60) -> list[tuple[float, float]]:
     """長い配信でもメモリを使いすぎないよう、約20分ごとに、いちばん静かな所で分ける。"""
     out, at = [], 0.0
-    while duration - at > size + look:
+    while min(duration, len(db) * STEP) - at > size + look:
         part = window(db, at + size - look, at + size)
         cut = at + size - look + (int(np.argmin(np.convolve(part, np.ones(5) / 5, "same"))) + 0.5) * STEP
         out.append((at, cut))
@@ -45,9 +46,17 @@ def transcribe(wav: Path, db: np.ndarray, duration: float, model: str, hints: li
     import ctranslate2
     from faster_whisper import WhisperModel
 
-    gpu = ctranslate2.get_cuda_device_count() > 0
+    engine = None
     try:
-        engine = WhisperModel(model, device="cuda" if gpu else "cpu", compute_type="auto" if gpu else "int8")
+        if ctranslate2.get_cuda_device_count() > 0:
+            try:  # GPUの部品がそろっていないPCでは、動かして初めて失敗するので、先に試す
+                engine = WhisperModel(model, device="cuda", compute_type="auto")
+                list(engine.transcribe(np.zeros(16000, np.float32), language="ja")[0])
+            except Exception:
+                logging.getLogger("kirinuki").warning("GPUを使えないため、CPUで文字起こしをします。")
+                engine = None
+        if engine is None:
+            engine = WhisperModel(model, device="cpu", compute_type="int8")
     except Exception as e:
         raise UserError(f"文字起こしの部品を用意できませんでした。初回はインターネット接続が必要です。（{e}）") from e
     raw = []

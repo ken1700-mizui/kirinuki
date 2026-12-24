@@ -33,10 +33,14 @@ def render_scene(video: Path, work: Path, name: str, cuts: list[Cut], ass_text: 
     (work / f"{name}.ass").write_text(ass_text, encoding="utf-8")
     base, n = cuts[0][0], len(cuts)
     total = cuts[-1][1] - base
-    # 映像と音声の長さがそろっていない動画でも継ぎ目がずれないよう、先に足りない分を埋める
-    graph = [f"[0:v:0]setpts=PTS-STARTPTS,fps={FPS},tpad=stop_mode=clone:stop_duration=2,setsar=1,split={n}"
+    # 途中から読むと、映像は次の区切りのコマまで出てこない。少し手前から読み、時刻を保ったまま切りそろえる。
+    # 映像や音声が足りない分は先に埋め、継ぎ目がずれないようにする
+    pre = min(base, 10.0)
+    graph = [f"[0:v:0]fps={FPS}:start_time=0,trim=start={max(0, pre - 0.001):.4f},setpts=PTS-STARTPTS,"
+             f"tpad=stop_mode=clone:stop_duration={total + 2:.4f},setsar=1,split={n}"
              + "".join(f"[v{i}]" for i in range(n)),
-             f"[0:a:0]aresample=48000:async=1:first_pts=0,aformat=channel_layouts=stereo,apad=whole_dur={total + 2:.4f},asplit={n}"
+             f"[0:a:0]aresample=48000:async=1:first_pts=0,atrim=start={pre:.4f},asetpts=PTS-STARTPTS,"
+             f"aformat=channel_layouts=stereo,apad=whole_dur={total + 2:.4f},asplit={n}"
              + "".join(f"[a{i}]" for i in range(n))]
     for i, (a, b) in enumerate(cuts):
         s, e = a - base, b - base
@@ -45,7 +49,7 @@ def render_scene(video: Path, work: Path, name: str, cuts: list[Cut], ass_text: 
         graph.append(f"[a{i}]atrim={s:.4f}:{e:.4f},asetpts=PTS-STARTPTS[b{i}]")
     graph.append("".join(f"[w{i}][b{i}]" for i in range(n)) + f"concat=n={n}:v=1:a=1[cv][ca]")
     graph.append(f"[cv]{picture(vertical, layout)},setsar=1,ass={name}.ass:fontsdir=fonts,format=yuv420p[v]")
-    ffmpeg("-ss", f"{base:.4f}", "-t", f"{total + 1:.4f}", "-i", str(video),
+    ffmpeg("-ss", f"{base - pre:.4f}", "-t", f"{total + 1 + pre:.4f}", "-i", str(video),
            "-filter_complex", ";".join(graph), "-map", "[v]", "-map", "[ca]",
            "-r", str(FPS), "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
            "-c:a", "pcm_s16le", f"{name}.mkv", cwd=work)
@@ -53,9 +57,14 @@ def render_scene(video: Path, work: Path, name: str, cuts: list[Cut], ass_text: 
 
 def join(work: Path, names: list[str], out: Path) -> None:
     (work / "list.txt").write_text("".join(f"file '{n}.mkv'\n" for n in names), encoding="utf-8")
-    ffmpeg("-f", "concat", "-safe", "0", "-i", "list.txt", "-c:v", "copy",
-           "-af", "loudnorm=I=-14:TP=-1.5:LRA=11", "-ar", "48000", "-c:a", "aac", "-b:a", "192k",
-           "-movflags", "+faststart", "joined.mp4", cwd=work)
+    def run(*volume: str) -> None:
+        ffmpeg("-f", "concat", "-safe", "0", "-i", "list.txt", "-c:v", "copy", *volume,
+               "-ar", "48000", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", "joined.mp4", cwd=work)
+
+    try:
+        run("-af", "loudnorm=I=-14:TP=-1.5:LRA=11")
+    except RuntimeError:  # ほとんど無音だと、音量の自動調整が計算できずに止まる
+        run()
     shutil.move(work / "joined.mp4", out)
 
 

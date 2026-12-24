@@ -63,7 +63,7 @@ pre{white-space:pre-wrap;padding:14px;border:1px solid var(--line);border-radius
 <script>
 const $=(s,r=document)=>r.querySelector(s), $$=(s,r=document)=>[...r.querySelectorAll(s)], main=$('#main');
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-let state={},view='home',cur=null,lines=[],timer=0,saving=0,dirty=false,toastTimer=0;
+let state={},view='home',cur=null,lines=[],timer=0,saving=0,saves=Promise.resolve(),dirty=false,toastTimer=0;
 function toast(t){$('#toast').textContent=t;clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('#toast').textContent='',7000)}
 async function api(method,url,body){
   let r;
@@ -75,14 +75,14 @@ async function api(method,url,body){
 const guard=f=>async e=>{e?.preventDefault?.();const b=e?.submitter||e?.currentTarget;if(b?.tagName==='BUTTON')b.disabled=true;
   try{await f(e)}catch(x){toast(x.message)}finally{if(b?.tagName==='BUTTON')b.disabled=false}};
 const clock=t=>{t=Math.round(t*10)/10;const s=(t%60).toFixed(1).padStart(4,'0');return `${Math.floor(t/3600)}:${String(Math.floor(t/60)%60).padStart(2,'0')}:${s}`};
-const seconds=v=>{const a=v.normalize('NFKC').trim().split(':').map(Number);return a.length&&a.length<4&&!a.some(isNaN)?a.reduce((x,y)=>x*60+y,0):NaN};
+const seconds=v=>{const a=v.normalize('NFKC').trim().split(':').map(x=>x.trim()?Number(x):NaN);return a.length&&a.length<4&&!a.some(isNaN)?a.reduce((x,y)=>x*60+y,0):NaN};
 const mins=t=>`${Math.floor(t/60)}分${Math.round(t%60)}秒`;
 const local=s=>{if(!s)return'';const d=new Date(s);return isNaN(d)?'':new Date(d-d.getTimezoneOffset()*6e4).toISOString().slice(0,16)};
 const iso=v=>v?new Date(v).toISOString():'';
 const STATUS={queued:'順番待ち',running:'作業中',error:'止まりました'};
 
 async function go(v,id){
-  if(dirty)await save().catch(x=>toast(x.message));
+  if(dirty){try{await save()}catch(x){if(!confirm(x.message+'\n直した内容を保存せずに移動しますか？'))return;dirty=false;clearTimeout(saving)}}
   clearTimeout(timer);view=v;cur=null;
   try{state=await api('GET','state')}catch(x){toast(x.message);return}
   $$('header [data-go]').forEach(b=>b.dataset.go===v?b.setAttribute('aria-current','page'):b.removeAttribute('aria-current'));
@@ -152,7 +152,7 @@ function talents(edit){
 function settings(){
   main.innerHTML=`<h1>設定と学習</h1>
   <h2>ClaudeのAPIキー</h2><p class="sub">場面選びと毎日の見直しに使います。キーはこのパソコンの中だけに保存します。${state.has_key?'いまは登録ずみです。':''}</p>
-  <form id="kf" class="row"><label style="flex:1 1 320px">APIキー<input id="key" type="password" autocomplete="off" placeholder="sk-ant-"></label><button class="go">保存する</button></form>
+  <form id="kf" class="row"><label style="flex:1 1 320px">APIキー<input id="key" type="password" required autocomplete="off" placeholder="sk-ant-"></label><button class="go">保存する</button></form>
   <h2>文字起こし</h2><label>種類<select id="wh">${[['large-v3-turbo','正確（おすすめ）'],['medium','ふつう'],['small','速い（間違いが増えます）']].map(([v,n])=>`<option value="${v}" ${state.whisper===v?'selected':''}>${n}</option>`).join('')}</select></label>
   <h2>覚えた選び方</h2><p class="sub">完成版を書き出すと、使った場面と外した場面を記録します。1日1回見直し、2本以上の動画で確かめられた好みだけを次に使います。${state.learned_at?`前回の見直し：${new Date(state.learned_at).toLocaleString('ja-JP')}`:''}</p>
   ${state.learn_error?`<p class="note">${esc(state.learn_error)}</p>`:''}
@@ -169,7 +169,7 @@ function waiting(){
   main.innerHTML=`<h1>${esc(cur.source_title||'題名なし')}</h1><p id="st" role="status"></p><progress id="pg" max="1" aria-label="進み具合"></progress><p class="sub" style="margin-top:12px">この画面を閉じても、黒い画面が開いていれば作業は続きます。</p>`;
   const id=cur.id,tick=async()=>{if(view!=='project'||cur?.id!==id)return;
     $('#st').textContent=`${cur.step}（${Math.round(cur.progress*100)}%）`;$('#pg').value=cur.progress;
-    timer=setTimeout(async()=>{try{const n=await api('GET','projects/'+id);if(view!=='project'||cur?.id!==id)return;cur=n;if(n.status==='ready'||n.status==='error')return project(id)}catch{}tick()},1500)};tick()}
+    timer=setTimeout(async()=>{try{const n=await api('GET','projects/'+id);if(view!=='project'||cur?.id!==id)return;cur=n;if(n.status==='ready'||n.status==='error')return project(id)}catch(x){toast(x.message)}tick()},1500)};tick()}
 
 function player(k,cls){const v=['final','draft'].find(x=>cur.files[`${k}-${x}`]&&x===cur.rendered)||['draft','final'].find(x=>cur.files[`${k}-${x}`]);
   if(!v)return'';const u=`/api/projects/${cur.id}/video/${k}-${v}`;
@@ -191,8 +191,8 @@ function editor(){
   <label class="check"><input type="checkbox" id="rev" ${c.reviewed?'checked':''}> 字幕と場面を見直し、発言の意味が変わっていないことを確かめました</label>
   <div id="block"></div>
   <div class="row"><button id="draft">下書きを作り直す</button><button class="go" id="final">完成版を書き出す</button><button class="link" id="del">この切り抜きを消す</button></div>`:'<button class="link" id="del">この切り抜きを消す</button>'}`;
-  if($('#retry'))$('#retry').onclick=guard(()=>start(has?'draft':'make'));
-  $('#del').onclick=guard(async()=>{if(!confirm('この切り抜きと書き出した動画を消します。元に戻せません。'))return;dirty=false;await api('DELETE','projects/'+c.id);go('home')});
+  if($('#retry'))$('#retry').onclick=guard(()=>start(!has?'make':c.job==='final'?'final':'draft'));
+  $('#del').onclick=guard(async()=>{if(!confirm('この切り抜きと書き出した動画を消します。元に戻せません。'))return;dirty=false;clearTimeout(saving);$$('video').forEach(v=>{v.removeAttribute('src');v.load()});try{await api('DELETE','projects/'+c.id)}catch(x){await project(c.id);throw x}await go('home')});
   if(!has)return;
   bind();refresh()}
 const capRows=(a,b)=>lines.filter(l=>l.end>a&&l.start<b).map(l=>`<label class="cap"><span class="sub">${clock(l.start).slice(0,-2)}</span><input data-c="${l.id}" value="${esc(cur.captions[l.id]??l.text)}"></label>`).join('');
@@ -221,14 +221,15 @@ function bind(){
   $$('[data-title]').forEach(b=>b.onclick=()=>{cur.title=$('#title').value=b.dataset.title;touch()});
   $('#stitle').onchange=e=>{cur.source_title=e.target.value;touch()};$('#surl').onchange=e=>{cur.source_url=e.target.value;touch()};
   $('#ended').onchange=e=>{cur.ended_at=iso(e.target.value);touch()};
-  $('#rev').onchange=e=>{cur.reviewed=e.target.checked;touch()};
+  $('#rev').onchange=guard(async e=>{const on=e.target.checked;if(on&&dirty){try{await save()}catch(x){$('#rev').checked=false;throw x}}cur.reviewed=on;touch()});
   $('#copy').onclick=guard(async()=>{await save();await navigator.clipboard.writeText(cur.description);toast('コピーしました。')});
   $('#draft').onclick=guard(()=>start('draft'));$('#final').onclick=guard(()=>start('final'))}
 function caps(root){$$('[data-c]',root).forEach(el=>el.onchange=()=>{const id=el.dataset.c,l=lines.find(x=>x.id==id);
   if(el.value===l.text)delete cur.captions[id];else cur.captions[id]=el.value;$$(`[data-c="${id}"]`).forEach(o=>o.value=el.value);touch(true)})}
 function touch(content){if(content){cur.reviewed=false;$('#rev').checked=false}dirty=true;refresh();clearTimeout(saving);saving=setTimeout(()=>save().catch(x=>toast(x.message)),700)}
-async function save(){clearTimeout(saving);if(!cur||!dirty)return;dirty=false;const c=cur;
-  try{const r=await api('PUT','projects/'+c.id,{scenes:c.scenes.map(({id,start,end,title,commentary,enabled})=>({id,start,end,title,commentary,enabled})),short:c.short,title:c.title,captions:c.captions,source_url:c.source_url,source_title:c.source_title,ended_at:c.ended_at,reviewed:c.reviewed});
+function save(){clearTimeout(saving);return saves=saves.catch(()=>{}).then(put)}
+async function put(){if(!cur||!dirty)return;dirty=false;const c=cur;
+  try{const r=await api('PUT','projects/'+c.id,{scenes:c.scenes.map(({id,start,end,title,commentary,enabled})=>({id,start,end,title,commentary,enabled})),short:c.short,title:c.title,captions:c.captions,source_url:c.source_url,source_title:c.source_title,ended_at:c.ended_at,reviewed:c.reviewed,rev:c.rev});c.rev=r.rev;
     if(cur===c&&!dirty){for(const k of['blockers','description','stale','reviewed'])c[k]=r[k];refresh()}}catch(x){dirty=true;throw x}}
 async function start(kind){await save();await api('POST',`projects/${cur.id}/${kind}`);await go('project',cur.id)}
 function refresh(){if(!$('#sum'))return;

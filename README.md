@@ -7,7 +7,7 @@
 
 ## 始め方
 
-1. [Python](https://www.python.org/downloads/) 3.10以上を入れます。Windowsでは「Add python.exe to PATH」にチェックを入れてください。
+1. [Python 3.13.17](https://www.python.org/downloads/release/python-31317/) を入れます（3.10〜3.14で動きます。最新の3.15ではまだ動きません）。Windowsでは「Add python.exe to PATH」にチェックを入れてください。
 2. このフォルダを開き、Windowsは `start.bat`、Macは `start.command` をダブルクリックします。
 3. 画面が開いたら「配信者の許可」で配信者を登録します。
 4. 「設定と学習」でClaudeのAPIキーを入れます。入れなくても「AIなしで試す」は使えます。

@@ -3,7 +3,7 @@ from __future__ import annotations
 import numpy as np
 
 from .models import Segment, Word
-from .signals import window
+from .signals import STEP, window
 
 FPS = 30
 Cut = tuple[float, float]
@@ -11,6 +11,17 @@ Cut = tuple[float, float]
 
 def snap(t: float) -> float:
     return round(t * FPS) / FPS
+
+
+def quiet_runs(db: np.ndarray, start: float, end: float, quiet: float) -> list[Cut]:
+    """静かな部分の始まりと終わり。0.1秒だけの小さな物音は無視する。"""
+    if not len(db):
+        return []
+    near = np.pad(db, 1, mode="edge")
+    still = np.median([near[:-2], near[1:-1], near[2:]], axis=0) < quiet
+    edges = np.flatnonzero(np.diff(np.concatenate([[False], still, [False]]).astype(int)))
+    base = int(start / STEP) * STEP
+    return [(max(start, base + a * STEP), min(end, base + b * STEP)) for a, b in zip(edges[::2], edges[1::2])]
 
 
 def tighten(start: float, end: float, segments: list[Segment], db: np.ndarray, quiet: float,
@@ -23,10 +34,10 @@ def tighten(start: float, end: float, segments: list[Segment], db: np.ndarray, q
     at, last = start, start
     for a, b in [*spoken, (end, end)]:
         if a - last > longest_gap:
-            gap = window(db, last + keep, a - keep)
-            if len(gap) and np.percentile(gap, 90) < quiet:
-                cuts.append((at, last + keep))
-                at = a - keep
+            for x, y in quiet_runs(window(db, last, a), last, a, quiet):
+                if y - x > longest_gap:
+                    cuts.append((at, x + keep))
+                    at = y - keep
         last = max(last, b)
     cuts.append((at, end))
     snapped = [(snap(a), snap(b)) for a, b in cuts]

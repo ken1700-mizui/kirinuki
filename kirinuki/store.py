@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import threading
 import uuid
 from pathlib import Path
@@ -71,6 +72,17 @@ class Store:
             if p.status in ("queued", "running"):
                 p.status, p.error = "error", "アプリが閉じられたため中断しました。「やり直す」で続きから始められます。"
                 self.save(p)
+        # 作業中に閉じると、作りかけの動画や、写し途中のファイルが残る
+        for d in (self.root / "projects").glob("*/tmp*"):
+            if d.is_dir():
+                shutil.rmtree(d, ignore_errors=True)
+        used = {Path(p.video_path).name for p in self.projects()}
+        for f in (self.root / "uploads").iterdir():
+            if f.name not in used:
+                try:
+                    f.unlink()
+                except OSError:
+                    pass
 
     def segments(self, pid: str) -> list[Segment]:
         return [Segment(**s) for s in self.read(self.dir(pid) / "transcript.json", [])]

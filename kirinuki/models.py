@@ -79,6 +79,8 @@ class Project(BaseModel):
     title: str = ""
     captions: dict[str, str] = Field(default_factory=dict)  # 字幕番号 → 直した文
     reviewed: bool = False
+    job: str = ""  # 最後に頼んだ作業。やり直しで同じものを作る
+    rev: int = 0  # 画面から保存した回数。古い画面での上書きを防ぐ
     rendered: Literal["", "draft", "final"] = ""
     stale: bool = False  # 書き出した後に編集した
     cost_usd: float = 0
