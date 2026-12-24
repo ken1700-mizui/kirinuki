@@ -1,0 +1,253 @@
+from __future__ import annotations
+
+import re
+import shutil
+from datetime import datetime, timezone
+from pathlib import Path
+
+from fastapi import FastAPI, Request
+from fastapi.responses import FileResponse, JSONResponse
+from pydantic import BaseModel, Field
+
+from . import learn, rights
+from .models import Permission, Project, Short, Talent, UserError
+from .pipeline import DEFAULT_WHISPER, Worker
+from .store import Store, new_id
+
+HERE = Path(__file__).parent
+VIDEO_TYPES = {".mp4", ".mov", ".mkv", ".webm", ".m4v", ".ts", ".flv", ".avi"}
+LOCAL_HOST = re.compile(r"(127\.0\.0\.1|localhost)(:\d+)?")
+
+
+class TalentIn(BaseModel):
+    id: str = ""
+    name: str = Field(min_length=1, max_length=100)
+    channel_url: str = ""
+    clips: Permission = "unknown"
+    monetize: Permission = "unknown"
+    ai: Permission = "unknown"
+    source: Permission = "unknown"
+    embargo_hours: float = Field(0, ge=0, le=24 * 365)
+    permit_number: str = ""
+    credit: str = ""
+    rule_url: str = ""
+    notes: str = ""
+
+
+class NewProject(BaseModel):
+    talent_id: str
+    upload: str = ""
+    path: str = ""
+    source_url: str = ""
+    source_title: str = ""
+    ended_at: str = ""
+    use_ai: bool = True
+
+
+class SceneEdit(BaseModel):
+    id: str
+    start: float
+    end: float
+    title: str = Field(max_length=80)
+    commentary: str = Field(max_length=200)
+    enabled: bool
+
+
+class Edit(BaseModel):
+    scenes: list[SceneEdit]
+    short: Short | None
+    title: str = Field(max_length=100)
+    captions: dict[str, str]
+    source_url: str
+    source_title: str
+    ended_at: str
+    reviewed: bool
+
+
+class Settings(BaseModel):
+    api_key: str | None = None
+    whisper: str | None = None
+
+
+class Switch(BaseModel):
+    on: bool
+
+
+def create_app(root: Path, start_worker: bool = True) -> FastAPI:
+    store = Store(root)
+    store.recover()
+    worker = Worker(store)
+    if start_worker:
+        worker.start()
+    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+    app.state.store, app.state.worker = store, worker
+
+    @app.middleware("http")
+    async def only_this_page(request: Request, call_next):
+        # 開いている別のサイトから、このアプリを操作されるのを防ぐ
+        if not LOCAL_HOST.fullmatch(request.headers.get("host", "")):
+            return JSONResponse({"error": "このパソコンの画面から開いてください。"}, 403)
+        if request.method not in ("GET", "HEAD") and request.headers.get("x-kirinuki") != "1":
+            return JSONResponse({"error": "この操作は受け付けられません。"}, 403)
+        response = await call_next(request)
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["X-Frame-Options"] = "DENY"
+        return response
+
+    @app.exception_handler(UserError)
+    async def user_error(_: Request, e: UserError):
+        return JSONResponse({"error": str(e)}, 400)
+
+    def view(p: Project) -> dict:
+        talent = store.talent(p.talent_id)
+        folder = store.dir(p.id)
+        size = lambda n: (folder / n).stat().st_mtime_ns if (folder / n).exists() else 0
+        return {**p.model_dump(exclude={"video_path"}), "talent": talent.name,
+                "blockers": rights.export_blockers(talent, p), "description": rights.description(talent, p),
+                "files": {f"{a}-{b}": size(f"{a}-{b}.mp4") for a in ("long", "short") for b in ("draft", "final")}}
+
+    @app.get("/")
+    def page():
+        return FileResponse(HERE / "static" / "index.html")
+
+    @app.get("/api/state")
+    def state():
+        settings = store.settings()
+        learned = store.read(store.root / "learned.json", {})
+        return {
+            "talents": [{**t.model_dump(), "blocked": rights.start_blockers(t)} for t in store.talents()],
+            "projects": [{"id": p.id, "title": p.source_title or "題名なし", "status": p.status, "step": p.step,
+                          "progress": p.progress, "rendered": p.rendered, "created_at": p.created_at} for p in store.projects()],
+            "rules": learned.get("rules", []), "learned_at": learned.get("at", ""), "learn_error": worker.learn_error,
+            "has_key": bool(settings.get("api_key")), "whisper": settings.get("whisper", DEFAULT_WHISPER),
+        }
+
+    @app.post("/api/talents")
+    def save_talent(t: TalentIn):
+        for url in (t.channel_url, t.rule_url):
+            if url and not rights.is_url(url):
+                raise UserError("URLは https:// から入れてください。")
+        if t.id:
+            store.talent(t.id)
+        talent = Talent(**{**t.model_dump(), "id": t.id or new_id()})
+        store.save_talent(talent)
+        return talent
+
+    @app.put("/api/upload")
+    async def upload(name: str, request: Request):
+        ext = Path(name).suffix.lower()
+        if ext not in VIDEO_TYPES:
+            raise UserError("動画ファイル（MP4、MOV、MKVなど）を選んでください。")
+        size = int(request.headers.get("content-length") or 0)
+        if shutil.disk_usage(store.root).free < size + 500e6:
+            raise UserError("空き容量が足りません。不要なファイルを消してからやり直してください。")
+        target = store.root / "uploads" / (new_id() + ext)
+        try:
+            with open(target, "wb") as f:
+                async for chunk in request.stream():
+                    f.write(chunk)
+        except BaseException:
+            target.unlink(missing_ok=True)
+            raise
+        return {"upload": target.name}
+
+    @app.post("/api/projects")
+    def create(n: NewProject):
+        if blocked := rights.start_blockers(store.talent(n.talent_id)):
+            raise UserError(" ".join(blocked))
+        if n.upload:
+            if not re.fullmatch(r"[0-9a-f]{12}\.\w+", n.upload):
+                raise UserError("動画ファイルを選び直してください。")
+            video = store.root / "uploads" / n.upload
+        else:
+            video = Path(n.path.strip().strip("\"'")).expanduser()
+        if not n.upload and not n.path.strip() or not video.is_file():
+            raise UserError("動画ファイルが見つかりません。")
+        p = Project(id=new_id(), talent_id=n.talent_id, source_url=n.source_url, source_title=n.source_title,
+                    ended_at=n.ended_at, video_path=str(video.resolve()), use_ai=n.use_ai, status="error",
+                    created_at=datetime.now(timezone.utc).isoformat())
+        store.save(p)
+        worker.add(p.id, "make")
+        return {"id": p.id}
+
+    @app.get("/api/projects/{pid}")
+    def show(pid: str):
+        return view(store.project(pid))
+
+    @app.get("/api/projects/{pid}/lines")
+    def lines(pid: str):
+        return [{"id": s.id, "start": s.start, "end": s.end, "text": s.text} for s in store.segments(pid)]
+
+    @app.put("/api/projects/{pid}")
+    def edit(pid: str, e: Edit):
+        def change(p: Project) -> None:
+            if p.status in ("queued", "running"):
+                raise UserError("いま作業中です。終わるまでお待ちください。")
+            known = {s.id: s for s in p.scenes}
+            if {s.id for s in e.scenes} != set(known) or len(e.scenes) != len(known):
+                raise UserError("画面が古くなっています。読み込み直してください。")
+            for s in [*e.scenes, *([e.short] if e.short else [])]:
+                if not 0 <= s.start < s.end <= p.duration + 1 or s.end - s.start < 1:
+                    raise UserError("場面の開始と終わりの時刻を確かめてください。")
+            before = p.model_dump()
+            p.scenes = [known[s.id].model_copy(update=s.model_dump()) for s in e.scenes]
+            p.short, p.title, p.captions = e.short, e.title, e.captions
+            p.source_url, p.source_title, p.ended_at = e.source_url, e.source_title, e.ended_at
+            changed = any(before[k] != p.model_dump()[k] for k in ("scenes", "short", "captions"))
+            # 中身を変えたら、確認のやり直しを求める
+            p.reviewed = e.reviewed and not (changed and before["reviewed"])
+            p.stale = p.stale or (changed and bool(p.rendered))
+
+        return view(store.update(pid, change))
+
+    @app.post("/api/projects/{pid}/{kind}")
+    def run(pid: str, kind: str):
+        p = store.project(pid)
+        if kind not in ("make", "draft", "final"):
+            raise UserError("その操作はできません。")
+        if kind == "final" and (blocked := rights.export_blockers(store.talent(p.talent_id), p)):
+            raise UserError(" ".join(blocked))
+        worker.add(pid, kind)
+        return {"ok": True}
+
+    @app.delete("/api/projects/{pid}")
+    def delete(pid: str):
+        p = store.project(pid)
+        if p.status in ("queued", "running"):
+            raise UserError("いま作業中です。終わるまでお待ちください。")
+        shutil.rmtree(store.dir(pid))
+        video = Path(p.video_path)
+        # 消すのはアプリが写した動画だけ。場所を指定した元のファイルには触らない
+        if video.parent == (store.root / "uploads").resolve():
+            video.unlink(missing_ok=True)
+        return {"ok": True}
+
+    @app.get("/api/projects/{pid}/video/{name}")
+    def video(pid: str, name: str, download: bool = False):
+        path = store.dir(pid) / f"{name}.mp4"
+        if name not in ("long-draft", "long-final", "short-draft", "short-final") or not path.exists():
+            raise UserError("動画がまだありません。")
+        return FileResponse(path, media_type="video/mp4", filename=f"{name}.mp4" if download else None)
+
+    @app.post("/api/settings")
+    def settings(s: Settings):
+        if s.api_key is not None:
+            store.save_settings(api_key=s.api_key.strip())
+        if s.whisper is not None:
+            if s.whisper not in ("small", "medium", "large-v3-turbo"):
+                raise UserError("文字起こしの種類を選び直してください。")
+            store.save_settings(whisper=s.whisper)
+        return {"ok": True}
+
+    @app.post("/api/rules/{rid}")
+    def switch(rid: str, s: Switch):
+        path = store.root / "learned.json"
+        with store.lock:
+            data = store.read(path, {})
+            for r in data.get("rules", []):
+                if r["id"] == rid:
+                    r["on"] = s.on
+            store.write(path, data)
+        return {"ok": True}
+
+    return app

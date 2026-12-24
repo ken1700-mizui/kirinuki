@@ -1,0 +1,84 @@
+from __future__ import annotations
+
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+Permission = Literal["yes", "no", "unknown"]
+
+
+class UserError(Exception):
+    """画面にそのまま出す、日本語の理由つきエラー。"""
+
+
+class Word(BaseModel):
+    start: float
+    end: float
+    text: str
+
+
+class Segment(BaseModel):
+    id: int
+    start: float
+    end: float
+    text: str
+    words: list[Word] = []
+
+
+class Scene(BaseModel):
+    id: str
+    start: float
+    end: float
+    title: str
+    commentary: str = ""
+    reason: str = ""
+    score: int = 0
+    enabled: bool = False
+    suggested: bool = False  # AIが最初に採用したか。人の判断と比べて学ぶために残す
+
+
+class Short(BaseModel):
+    start: float
+    end: float
+    headline: str
+    layout: Literal["fit", "left", "center", "right"] = "fit"
+
+
+class Talent(BaseModel):
+    id: str
+    name: str
+    channel_url: str = ""
+    clips: Permission = "unknown"
+    monetize: Permission = "unknown"
+    ai: Permission = "unknown"
+    source: Permission = "unknown"
+    embargo_hours: float = 0
+    permit_number: str = ""
+    credit: str = ""
+    rule_url: str = ""
+    notes: str = ""
+
+
+class Project(BaseModel):
+    id: str
+    talent_id: str
+    source_url: str = ""
+    source_title: str = ""
+    ended_at: str = ""  # タイムゾーンつきISO 8601
+    video_path: str
+    created_at: str
+    use_ai: bool = True
+    status: Literal["queued", "running", "ready", "error"] = "queued"
+    step: str = "順番待ち"
+    progress: float = 0
+    error: str = ""
+    duration: float = 0
+    scenes: list[Scene] = []
+    short: Short | None = None
+    titles: list[str] = []
+    title: str = ""
+    captions: dict[str, str] = Field(default_factory=dict)  # 字幕番号 → 直した文
+    reviewed: bool = False
+    rendered: Literal["", "draft", "final"] = ""
+    stale: bool = False  # 書き出した後に編集した
+    cost_usd: float = 0

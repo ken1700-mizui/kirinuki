@@ -1,0 +1,7 @@
+anthropic>=2.25,<3
+fastapi>=0.115
+uvicorn>=0.30
+faster-whisper>=1.2,<2
+imageio-ffmpeg>=0.6
+numpy>=1.26
+pydantic>=2.7

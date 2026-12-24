@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>切り抜き下書きAI</title>
+<style>
+:root{--ink:#1d2521;--sub:#59645e;--line:#cfd6d1;--bg:#f3f5f3;--card:#fff;--go:#0d6b4f;--go-ink:#fff;--warn:#8a3b12;--warn-bg:#fbeee6;--pick:#e4f1eb;color-scheme:light dark}
+@media(prefers-color-scheme:dark){:root{--ink:#e8edea;--sub:#a3afa8;--line:#3a4440;--bg:#151a18;--card:#1e2522;--go:#5cc7a0;--go-ink:#0c1a14;--warn:#f0b08d;--warn-bg:#3a261b;--pick:#20382f}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.7 "Helvetica Neue",Arial,"Hiragino Sans","BIZ UDPGothic",Meiryo,"Noto Sans JP",sans-serif;line-break:strict;overflow-wrap:anywhere}
+header{display:flex;flex-wrap:wrap;gap:4px 20px;align-items:center;padding:12px 24px;border-bottom:1px solid var(--line);background:var(--card)}
+header strong{font-size:18px;margin-right:auto}
+main{max-width:1080px;margin:0 auto;padding:28px 24px 80px}
+h1{font-size:26px;line-height:1.4;margin:0 0 6px}h2{font-size:19px;margin:36px 0 10px}
+p{margin:0 0 12px}.sub{color:var(--sub);font-size:14px}
+button,input,select,textarea{font:inherit;color:inherit}
+button{min-height:44px;padding:8px 18px;border:1px solid var(--line);border-radius:6px;background:var(--card);cursor:pointer}
+button:hover{border-color:var(--ink)}button:disabled{opacity:.5;cursor:not-allowed}
+button.go{background:var(--go);border-color:var(--go);color:var(--go-ink);font-weight:700}
+button.big{font-size:19px;padding:14px 36px}
+button.link{border:0;background:none;padding:8px 4px;text-decoration:underline;text-underline-offset:4px}
+button[aria-current=page]{font-weight:700;text-decoration-thickness:3px}
+:focus-visible{outline:3px solid var(--go);outline-offset:2px}
+main:focus{outline:none}
+label{display:block;font-weight:700;font-size:15px}label .sub{font-weight:400}
+input:not([type=checkbox]):not([type=file]),select,textarea{display:block;width:100%;min-height:44px;margin-top:4px;padding:8px 10px;border:1px solid var(--sub);border-radius:6px;background:var(--card);font-weight:400}
+textarea{resize:vertical}
+input[type=checkbox]{width:20px;height:20px;margin:0;accent-color:var(--go);flex:none}
+.check{display:flex;gap:10px;align-items:center;min-height:44px;font-weight:400}
+.form{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr));gap:18px 24px;margin:16px 0 22px}.wide{grid-column:1/-1}
+.drop{display:block;padding:26px;border:2px dashed var(--sub);border-radius:8px;background:var(--card)}
+.drop.over{border-color:var(--go);background:var(--pick)}
+.note{padding:12px 16px;border-radius:6px;background:var(--warn-bg);color:var(--warn);margin:0 0 16px}.note ul{margin:4px 0 0;padding-left:1.3em}
+.row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+.list{list-style:none;margin:0;padding:0;border-top:1px solid var(--line)}
+.list>li{border-bottom:1px solid var(--line);padding:10px 0}
+.item{display:flex;width:100%;gap:16px;justify-content:space-between;text-align:left;border:0;background:none}
+progress{width:100%;height:12px;accent-color:var(--go)}
+.videos{display:flex;flex-wrap:wrap;gap:24px;align-items:flex-start}
+.videos figure{margin:0}.videos figure:first-child{flex:1 1 480px}
+video{display:block;width:100%;background:#000;border-radius:6px}.tall{width:210px}
+.scene{padding:16px;border:1px solid var(--line);border-radius:8px;background:var(--card);margin:0 0 12px}
+.scene.on{background:var(--pick);border-color:var(--go)}
+.scene .form{margin:10px 0 0;gap:12px 20px}
+.scene .check{font-weight:700}.score{margin-left:auto;font-variant-numeric:tabular-nums}
+.times{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+details{margin-top:10px}summary{cursor:pointer;min-height:44px;padding:8px 0}
+.cap{display:grid;grid-template-columns:76px 1fr;gap:8px;align-items:center;margin:4px 0}.cap input{margin:0!important}
+pre{white-space:pre-wrap;padding:14px;border:1px solid var(--line);border-radius:6px;background:var(--card);font:inherit;font-size:15px}
+#toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);max-width:min(92vw,640px);padding:12px 20px;border-radius:6px;background:var(--ink);color:var(--bg)}
+#toast:empty{display:none}
+@media(max-width:600px){header,main{padding-left:16px;padding-right:16px}.videos figure:first-child{flex-basis:100%}}
+</style>
+</head>
+<body>
+<header><strong>切り抜き下書きAI</strong>
+<nav class="row" aria-label="メニュー">
+<button class="link" data-go="home">作る</button><button class="link" data-go="talents">配信者の許可</button><button class="link" data-go="settings">設定と学習</button>
+</nav></header>
+<main id="main" tabindex="-1"></main>
+<div id="toast" role="status" aria-live="polite"></div>
+<script>
+const $=(s,r=document)=>r.querySelector(s), $$=(s,r=document)=>[...r.querySelectorAll(s)], main=$('#main');
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+let state={},view='home',cur=null,lines=[],timer=0,saving=0,dirty=false,toastTimer=0;
+function toast(t){$('#toast').textContent=t;clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('#toast').textContent='',7000)}
+async function api(method,url,body){
+  let r;
+  try{r=await fetch('/api/'+url,{method,headers:{'X-Kirinuki':'1',...(body?{'Content-Type':'application/json'}:{})},body:body&&JSON.stringify(body)})}
+  catch{throw Error('アプリにつながりません。黒い画面が開いているか確かめてください。')}
+  const d=await r.json().catch(()=>({}));
+  if(!r.ok)throw Error(d.error||'入力の内容を確かめてください。');
+  return d}
+const guard=f=>async e=>{e?.preventDefault?.();const b=e?.submitter||e?.currentTarget;if(b?.tagName==='BUTTON')b.disabled=true;
+  try{await f(e)}catch(x){toast(x.message)}finally{if(b?.tagName==='BUTTON')b.disabled=false}};
+const clock=t=>{t=Math.round(t*10)/10;const s=(t%60).toFixed(1).padStart(4,'0');return `${Math.floor(t/3600)}:${String(Math.floor(t/60)%60).padStart(2,'0')}:${s}`};
+const seconds=v=>{const a=v.normalize('NFKC').trim().split(':').map(Number);return a.length&&a.length<4&&!a.some(isNaN)?a.reduce((x,y)=>x*60+y,0):NaN};
+const mins=t=>`${Math.floor(t/60)}分${Math.round(t%60)}秒`;
+const local=s=>{if(!s)return'';const d=new Date(s);return isNaN(d)?'':new Date(d-d.getTimezoneOffset()*6e4).toISOString().slice(0,16)};
+const iso=v=>v?new Date(v).toISOString():'';
+const STATUS={queued:'順番待ち',running:'作業中',error:'止まりました'};
+
+async function go(v,id){
+  if(dirty)await save().catch(x=>toast(x.message));
+  clearTimeout(timer);view=v;cur=null;
+  try{state=await api('GET','state')}catch(x){toast(x.message);return}
+  $$('header [data-go]').forEach(b=>b.dataset.go===v?b.setAttribute('aria-current','page'):b.removeAttribute('aria-current'));
+  if(v==='home')home();if(v==='talents')talents();if(v==='settings')settings();if(v==='project')await project(id);
+  main.focus({preventScroll:true});scrollTo(0,0)}
+$$('header [data-go]').forEach(b=>b.onclick=()=>go(b.dataset.go));
+
+function home(){
+  const ts=state.talents;
+  main.innerHTML=`<h1>配信から切り抜きの下書きを作る</h1>
+  ${ts.length?'':`<p class="note">先に「配信者の許可」で、使ってよい配信者を登録してください。</p>`}
+  ${state.has_key?'':`<p class="note">ClaudeのAPIキーがまだ入っていません。「設定と学習」で入れるか、下の「AIなしで試す」を使ってください。</p>`}
+  <form id="new">
+    <label class="drop" id="drop">動画ファイル <span class="sub">ここに落とすか、選んでください</span><br><input type="file" id="file" accept="video/*,.mkv,.ts,.flv"></label>
+    <details><summary>大きいファイルを写さずに使う</summary><label>ファイルの場所 <span class="sub">例：D:\\haishin\\1224.mp4</span><input id="path" autocomplete="off"></label></details>
+    <div class="form">
+      <label>配信者<select id="talent" required><option value="">選んでください</option>${ts.map(t=>`<option value="${t.id}">${esc(t.name)}${t.blocked.length?'（許可が未確認）':''}</option>`).join('')}</select></label>
+      <label>元の配信が終わった日時 <span class="sub">このパソコンの時刻で</span><input type="datetime-local" id="ended"></label>
+      <label class="wide">元動画の題名<input id="stitle" maxlength="200"></label>
+      <label class="wide">元動画のURL<input id="surl" type="url" placeholder="https://"></label>
+    </div>
+    <label class="check"><input type="checkbox" id="noai"> AIなしで試す（声の大きい所を選ぶだけ。料金はかかりません）</label>
+    <div class="row" style="margin-top:14px"><button class="go big">下書きを作る</button><span id="up" class="sub"></span></div>
+  </form>
+  <h2>作った切り抜き</h2>
+  ${state.projects.length?`<ul class="list">${state.projects.map(p=>`<li><button class="item" data-p="${p.id}"><span>${esc(p.title)}</span><span class="sub">${p.status==='ready'?(p.rendered==='final'?'完成版あり':'下書きあり'):STATUS[p.status]}</span></button></li>`).join('')}</ul>`:'<p class="sub">まだありません。最初の動画を入れてください。</p>'}`;
+  $$('[data-p]').forEach(b=>b.onclick=()=>go('project',b.dataset.p));
+  const d=$('#drop'),f=$('#file');
+  d.ondragover=e=>{e.preventDefault();d.classList.add('over')};d.ondragleave=()=>d.classList.remove('over');
+  d.ondrop=e=>{e.preventDefault();d.classList.remove('over');if(e.dataTransfer.files.length)f.files=e.dataTransfer.files};
+  $('#new').onsubmit=guard(async()=>{
+    const path=$('#path').value.trim(),file=f.files[0],t=ts.find(t=>t.id===$('#talent').value);
+    if(!file&&!path)throw Error('動画ファイルを選んでください。');
+    if(t.blocked.length)throw Error(t.blocked.join(' '));
+    if(!state.has_key&&!$('#noai').checked&&!confirm('APIキーがこのアプリに入っていません。パソコン側で設定ずみなら、このまま進めますか？'))return;
+    const body={talent_id:t.id,path,source_url:$('#surl').value,source_title:$('#stitle').value,ended_at:iso($('#ended').value),use_ai:!$('#noai').checked};
+    if(!path)body.upload=await send(file);
+    go('project',(await api('POST','projects',body)).id)})}
+function send(file){return new Promise((ok,ng)=>{
+  const x=new XMLHttpRequest();x.open('PUT','/api/upload?name='+encodeURIComponent(file.name));x.setRequestHeader('X-Kirinuki','1');
+  x.upload.onprogress=e=>{const u=$('#up');if(u)u.textContent=`動画を読み込んでいます ${Math.round(e.loaded/e.total*100)}%`};
+  x.onload=()=>{let d={};try{d=JSON.parse(x.responseText)}catch{}x.status===200?ok(d.upload):ng(Error(d.error||'動画を読み込めませんでした。'))};
+  x.onerror=()=>ng(Error('動画を読み込めませんでした。「大きいファイルを写さずに使う」も試してください。'));x.send(file)})}
+
+const PERM=[['unknown','未確認'],['yes','許可あり'],['no','不可']];
+function talents(edit){
+  const t=edit||{},pick=(k,l,h)=>`<label>${l} <span class="sub">${h}</span><select name="${k}">${PERM.map(([v,n])=>`<option value="${v}" ${(t[k]||'unknown')===v?'selected':''}>${n}</option>`).join('')}</select></label>`;
+  main.innerHTML=`<h1>配信者の許可</h1><p class="sub">本人か事務所の公式な文章、または本人の返事で確かめてから「許可あり」にしてください。</p>
+  ${state.talents.length?`<ul class="list">${state.talents.map(x=>`<li><button class="item" data-t="${x.id}"><span>${esc(x.name)}</span><span class="sub">${x.blocked.length?'まだ使えません':x.clips==='yes'&&x.monetize==='yes'?'すべて確認ずみ':'下書きまで作れます'}</span></button></li>`).join('')}</ul>`:''}
+  <h2>${t.id?`${esc(t.name)}を直す`:'配信者を登録する'}</h2>
+  <form id="tf"><div class="form">
+    <label>名前<input name="name" required maxlength="100" value="${esc(t.name)}"></label>
+    <label>チャンネルのURL<input name="channel_url" type="url" value="${esc(t.channel_url)}"></label>
+    ${pick('source','動画ファイル','本人からもらった、自分で録ったなど')}${pick('ai','AIの利用','文字起こしと場面選び')}
+    ${pick('clips','切り抜き','公開してよいか')}${pick('monetize','収益化','広告収益を得てよいか')}
+    <label>配信終了から投稿までの待ち時間<input name="embargo_hours" type="number" min="0" step="0.5" value="${t.embargo_hours??0}"><span class="sub">時間</span></label>
+    <label>許諾番号 <span class="sub">ある場合</span><input name="permit_number" value="${esc(t.permit_number)}"></label>
+    <label class="wide">根拠のURL <span class="sub">規約のページなど</span><input name="rule_url" type="url" value="${esc(t.rule_url)}"></label>
+    <label class="wide">概要欄に必ず入れる文<textarea name="credit" rows="2">${esc(t.credit)}</textarea></label>
+    <label class="wide">禁止事項などの覚え書き<textarea name="notes" rows="3">${esc(t.notes)}</textarea></label>
+  </div><div class="row"><button class="go">${t.id?'保存する':'登録する'}</button>${t.id?'<button type="button" id="cancel">やめる</button>':''}</div></form>`;
+  $$('[data-t]').forEach(b=>b.onclick=()=>{talents(state.talents.find(x=>x.id===b.dataset.t));$('#tf').scrollIntoView();$('[name=name]').focus()});
+  if(t.id)$('#cancel').onclick=()=>talents();
+  $('#tf').onsubmit=guard(async e=>{const d=Object.fromEntries(new FormData(e.target));d.id=t.id||'';d.embargo_hours=Number(d.embargo_hours)||0;
+    await api('POST','talents',d);await go('talents');toast('保存しました。')})}
+
+function settings(){
+  main.innerHTML=`<h1>設定と学習</h1>
+  <h2>ClaudeのAPIキー</h2><p class="sub">場面選びと毎日の見直しに使います。キーはこのパソコンの中だけに保存します。${state.has_key?'いまは登録ずみです。':''}</p>
+  <form id="kf" class="row"><label style="flex:1 1 320px">APIキー<input id="key" type="password" autocomplete="off" placeholder="sk-ant-"></label><button class="go">保存する</button></form>
+  <h2>文字起こし</h2><label>種類<select id="wh">${[['large-v3-turbo','正確（おすすめ）'],['medium','ふつう'],['small','速い（間違いが増えます）']].map(([v,n])=>`<option value="${v}" ${state.whisper===v?'selected':''}>${n}</option>`).join('')}</select></label>
+  <h2>覚えた選び方</h2><p class="sub">完成版を書き出すと、使った場面と外した場面を記録します。1日1回見直し、2本以上の動画で確かめられた好みだけを次に使います。${state.learned_at?`前回の見直し：${new Date(state.learned_at).toLocaleString('ja-JP')}`:''}</p>
+  ${state.learn_error?`<p class="note">${esc(state.learn_error)}</p>`:''}
+  ${state.rules.length?`<ul class="list">${state.rules.map(r=>`<li><label class="check"><input type="checkbox" data-r="${r.id}" ${r.on?'checked':''}><span>${esc(r.rule)} <span class="sub">裏づけ ${r.count}件</span></span></label></li>`).join('')}</ul>`:'<p>まだありません。</p>'}`;
+  $('#kf').onsubmit=guard(async()=>{await api('POST','settings',{api_key:$('#key').value});await go('settings');toast('保存しました。')});
+  $('#wh').onchange=guard(async e=>{await api('POST','settings',{whisper:e.target.value});toast('保存しました。次の動画から使います。')});
+  $$('[data-r]').forEach(c=>c.onchange=guard(()=>api('POST','rules/'+c.dataset.r,{on:c.checked})))}
+
+async function project(id){
+  try{cur=await api('GET','projects/'+id);lines=cur.scenes.length?await api('GET',`projects/${id}/lines`):[]}catch(x){toast(x.message);return}
+  if(cur.status==='queued'||cur.status==='running'){waiting();return}
+  editor()}
+function waiting(){
+  main.innerHTML=`<h1>${esc(cur.source_title||'題名なし')}</h1><p id="st" role="status"></p><progress id="pg" max="1" aria-label="進み具合"></progress><p class="sub" style="margin-top:12px">この画面を閉じても、黒い画面が開いていれば作業は続きます。</p>`;
+  const id=cur.id,tick=async()=>{if(view!=='project'||cur?.id!==id)return;
+    $('#st').textContent=`${cur.step}（${Math.round(cur.progress*100)}%）`;$('#pg').value=cur.progress;
+    timer=setTimeout(async()=>{try{const n=await api('GET','projects/'+id);if(view!=='project'||cur?.id!==id)return;cur=n;if(n.status==='ready'||n.status==='error')return project(id)}catch{}tick()},1500)};tick()}
+
+function player(k,cls){const v=['final','draft'].find(x=>cur.files[`${k}-${x}`]&&x===cur.rendered)||['draft','final'].find(x=>cur.files[`${k}-${x}`]);
+  if(!v)return'';const u=`/api/projects/${cur.id}/video/${k}-${v}`;
+  return `<figure class="${cls}"><video controls preload="metadata" src="${u}?v=${cur.files[`${k}-${v}`]}"></video><figcaption>${k==='long'?'横動画':'ショート'}（${v==='final'?'完成版':'下書き'}） ${v==='final'?`<a href="${u}?download=true">保存する</a>`:''}</figcaption></figure>`}
+function editor(){
+  const c=cur,has=c.scenes.length;
+  main.innerHTML=`<h1>${esc(c.source_title||'題名なし')}</h1><p class="sub">${esc(c.talent)}${c.cost_usd?`　AIの料金 約${c.cost_usd.toFixed(2)}ドル`:''}</p>
+  ${c.status==='error'?`<div class="note"><p>${esc(c.error)}</p><button id="retry">やり直す</button></div>`:''}
+  ${has?`<div class="videos">${player('long','')}${player('short','tall')}</div>
+  <h2>1. 場面を選ぶ</h2><p>選んだ場面の合計 <strong id="sum"></strong> <span class="sub">（間を詰める前。目安は10〜20分）</span></p>
+  <div id="scenes">${c.scenes.map(scene).join('')}</div>
+  ${c.short?short():''}
+  <h2>2. 題名と概要欄</h2>
+  <label>題名<input id="title" maxlength="100" list="tl" value="${esc(c.title)}"></label><datalist id="tl">${c.titles.map(t=>`<option value="${esc(t)}">`).join('')}</datalist>
+  ${c.titles.length>1?`<details><summary>ほかの題名案</summary>${c.titles.map(t=>`<button class="link" data-title="${esc(t)}">${esc(t)}</button><br>`).join('')}</details>`:''}
+  <div class="form"><label class="wide">元動画の題名<input id="stitle" value="${esc(c.source_title)}"></label><label>元動画のURL<input id="surl" type="url" value="${esc(c.source_url)}"></label><label>元の配信が終わった日時<input id="ended" type="datetime-local" value="${local(c.ended_at)}"></label></div>
+  <pre id="desc"></pre><button id="copy">概要欄をコピー</button>
+  <h2>3. 書き出す</h2><div id="stale"></div>
+  <label class="check"><input type="checkbox" id="rev" ${c.reviewed?'checked':''}> 字幕と場面を見直し、発言の意味が変わっていないことを確かめました</label>
+  <div id="block"></div>
+  <div class="row"><button id="draft">下書きを作り直す</button><button class="go" id="final">完成版を書き出す</button><button class="link" id="del">この切り抜きを消す</button></div>`:'<button class="link" id="del">この切り抜きを消す</button>'}`;
+  if($('#retry'))$('#retry').onclick=guard(()=>start(has?'draft':'make'));
+  $('#del').onclick=guard(async()=>{if(!confirm('この切り抜きと書き出した動画を消します。元に戻せません。'))return;dirty=false;await api('DELETE','projects/'+c.id);go('home')});
+  if(!has)return;
+  bind();refresh()}
+const capRows=(a,b)=>lines.filter(l=>l.end>a&&l.start<b).map(l=>`<label class="cap"><span class="sub">${clock(l.start).slice(0,-2)}</span><input data-c="${l.id}" value="${esc(cur.captions[l.id]??l.text)}"></label>`).join('');
+const times=o=>`<div class="times"><label>始まり<input data-k="start" value="${clock(o.start)}"></label><label>終わり<input data-k="end" value="${clock(o.end)}"></label></div>`;
+function scene(s,i){return `<section class="scene ${s.enabled?'on':''}" data-s="${s.id}">
+  <div class="row"><label class="check"><input type="checkbox" data-k="enabled" ${s.enabled?'checked':''}> <span>${esc(s.title)}</span></label><span class="sub score">${s.score}点・${mins(s.end-s.start)}</span>
+  <button data-mv="-1" aria-label="${esc(s.title)}を前へ" ${i?'':'disabled'}>↑</button><button data-mv="1" aria-label="${esc(s.title)}を後ろへ" ${i<cur.scenes.length-1?'':'disabled'}>↓</button></div>
+  <p class="sub">${esc(s.reason)}</p>
+  <details><summary>見出し・解説・字幕を直す</summary><div class="form"><label>見出し<input data-k="title" maxlength="80" value="${esc(s.title)}"></label>${times(s)}
+  <label class="wide">あなたの解説 <span class="sub">場面の最初に出ます</span><textarea data-k="commentary" rows="2" maxlength="200">${esc(s.commentary)}</textarea></label></div>
+  <div class="caps" style="margin-top:12px">${capRows(s.start,s.end)}</div></details></section>`}
+function short(){const s=cur.short;return `<h2>ショート</h2><section class="scene on" id="short"><div class="form" style="margin:0"><label>見出し<input data-k="headline" maxlength="80" value="${esc(s.headline)}"></label>${times(s)}
+  <label>画面の切り取り<select data-k="layout">${[['fit','全体を入れる'],['left','左を拡大'],['center','中央を拡大'],['right','右を拡大']].map(([v,n])=>`<option value="${v}" ${s.layout===v?'selected':''}>${n}</option>`).join('')}</select></label></div>
+  <details><summary>字幕を直す</summary>${capRows(s.start,s.end)}</details></section>`}
+function bind(){
+  const set=(o,el)=>{const k=el.dataset.k;if(k==='start'||k==='end'){const v=seconds(el.value);if(isNaN(v)){toast('時刻は 1:23:45 の形で入れてください。');el.value=clock(o[k]);return}o[k]=v}else o[k]=el.type==='checkbox'?el.checked:el.value;touch(true)};
+  $$('[data-s]').forEach(box=>{const s=cur.scenes.find(x=>x.id===box.dataset.s);
+    $$('[data-k]',box).forEach(el=>el.onchange=()=>{set(s,el);box.classList.toggle('on',s.enabled);if(el.dataset.k==='title')$('.check span',box).textContent=s.title;
+      if(['start','end'].includes(el.dataset.k)){$('.score',box).textContent=`${s.score}点・${mins(s.end-s.start)}`;$('.caps',box).innerHTML=capRows(s.start,s.end);caps(box)}});
+    $$('[data-mv]',box).forEach(b=>b.onclick=()=>{const i=cur.scenes.indexOf(s),j=i+Number(b.dataset.mv);cur.scenes.splice(i,1);cur.scenes.splice(j,0,s);
+      const open=$$('[data-s]').filter(x=>$('details',x).open).map(x=>x.dataset.s);$('#scenes').innerHTML=cur.scenes.map(scene).join('');bind();
+      open.forEach(id=>$(`[data-s="${id}"] details`).open=true);const again=$(`[data-s="${s.id}"] [data-mv="${b.dataset.mv}"]`);(again.disabled?$(`[data-s="${s.id}"] [data-mv]:not(:disabled)`):again)?.focus();touch(true)})});
+  if($('#short'))$$('#short [data-k]').forEach(el=>el.onchange=()=>set(cur.short,el));
+  caps(main);
+  $('#title').onchange=e=>{cur.title=e.target.value;touch()};
+  $$('[data-title]').forEach(b=>b.onclick=()=>{cur.title=$('#title').value=b.dataset.title;touch()});
+  $('#stitle').onchange=e=>{cur.source_title=e.target.value;touch()};$('#surl').onchange=e=>{cur.source_url=e.target.value;touch()};
+  $('#ended').onchange=e=>{cur.ended_at=iso(e.target.value);touch()};
+  $('#rev').onchange=e=>{cur.reviewed=e.target.checked;touch()};
+  $('#copy').onclick=guard(async()=>{await save();await navigator.clipboard.writeText(cur.description);toast('コピーしました。')});
+  $('#draft').onclick=guard(()=>start('draft'));$('#final').onclick=guard(()=>start('final'))}
+function caps(root){$$('[data-c]',root).forEach(el=>el.onchange=()=>{const id=el.dataset.c,l=lines.find(x=>x.id==id);
+  if(el.value===l.text)delete cur.captions[id];else cur.captions[id]=el.value;$$(`[data-c="${id}"]`).forEach(o=>o.value=el.value);touch(true)})}
+function touch(content){if(content){cur.reviewed=false;$('#rev').checked=false}dirty=true;refresh();clearTimeout(saving);saving=setTimeout(()=>save().catch(x=>toast(x.message)),700)}
+async function save(){clearTimeout(saving);if(!cur||!dirty)return;dirty=false;const c=cur;
+  try{const r=await api('PUT','projects/'+c.id,{scenes:c.scenes.map(({id,start,end,title,commentary,enabled})=>({id,start,end,title,commentary,enabled})),short:c.short,title:c.title,captions:c.captions,source_url:c.source_url,source_title:c.source_title,ended_at:c.ended_at,reviewed:c.reviewed});
+    if(cur===c&&!dirty){for(const k of['blockers','description','stale','reviewed'])c[k]=r[k];refresh()}}catch(x){dirty=true;throw x}}
+async function start(kind){await save();await api('POST',`projects/${cur.id}/${kind}`);await go('project',cur.id)}
+function refresh(){if(!$('#sum'))return;
+  $('#sum').textContent=mins(cur.scenes.filter(s=>s.enabled).reduce((n,s)=>n+s.end-s.start,0));$('#desc').textContent=cur.description;$('#rev').checked=cur.reviewed;
+  $('#stale').innerHTML=cur.stale?'<p class="note">書き出した後に直した所があります。もう一度書き出すと動画に入ります。</p>':'';
+  $('#block').innerHTML=cur.blockers.length?`<div class="note">完成版を書き出すには<ul>${cur.blockers.map(b=>`<li>${esc(b)}</li>`).join('')}</ul></div>`:'';
+  $('#final').disabled=cur.blockers.length>0}
+addEventListener('beforeunload',e=>{if(dirty)e.preventDefault()});
+go('home');
+</script>
+</body>
+</html>
