@@ -5,12 +5,13 @@ import queue
 import shutil
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 import numpy as np
 
-from . import learn, media, render, rights, selector, signals, timeline, transcribe
-from .models import Project, Segment, UserError
+from . import learn, media, render, rights, selector, shorts, signals, timeline, transcribe
+from .models import Project, Segment, Short, UserError
 from .store import Store, new_id
 
 log = logging.getLogger("kirinuki")
@@ -66,7 +67,7 @@ class Worker:
             self.step(pid, "準備しています", 0)
             if kind in ("make", "repick"):
                 self.make(pid, again=kind == "repick")
-            self.export(pid, draft=kind != "final", base=0.75 if kind in ("make", "repick") else 0.0)
+            self.export(pid, draft=kind != "final", base=0.88 if kind in ("make", "repick") else 0.0)
         except Exception as e:
             log.exception("job %s", pid)
             text = str(e) if isinstance(e, UserError) else f"思わぬエラーで止まりました。「やり直す」を押してください。（{str(e)[-300:]}）"
@@ -130,7 +131,7 @@ class Worker:
             wav.unlink(missing_ok=True)
 
         segments, db = self.data(pid)
-        if again or not p.scenes:
+        if again or not (p.scenes or p.shorts):
             self.step(pid, "見どころを選んでいます", 0.67)
             quiet, _, _ = signals.levels(db)
 
@@ -140,15 +141,21 @@ class Worker:
             def short_size(a: float, b: float) -> float:
                 return timeline.length(timeline.tighten(a, b, segments, db, quiet, 0.7, 0.2))
 
+            made: list[Short] = []
             if again or p.use_ai:
-                got = selector.with_claude(segments, db, p.source_title, talent.name, learn.rules(store),
-                                           [n["text"] for n in learn.notes(store)], self.key(), short_size)
+                notes = [n["text"] for n in learn.notes(store)]
+                got = selector.with_claude(segments, db, p.source_title, talent.name, learn.rules(store), notes, self.key())
+                made, paid = self.shorts(pid, p, segments, db, talent.name, notes)
+                got.cost += paid
             else:
-                got = selector.without_ai(segments, db, p.source_title or talent.name, short_size)
+                got, made = selector.without_ai(segments, db, p.source_title or talent.name, short_size)
+            if not got.scenes and not made:
+                store.update(pid, lambda q: setattr(q, "cost_usd", q.cost_usd + got.cost))
+                raise UserError("使えそうな場面が見つかりませんでした。別の動画で試してください。")
             selector.choose_draft(got.scenes, long_size)
 
             def fill(q: Project) -> None:
-                q.scenes, q.short, q.titles = got.scenes, got.short, got.titles
+                q.scenes, q.shorts, q.titles = got.scenes, made, got.titles
                 q.title = got.titles[0] if got.titles else ""
                 q.cost_usd += got.cost
                 q.use_ai = q.use_ai or again
@@ -157,23 +164,52 @@ class Worker:
 
             store.update(pid, fill)
 
+    def shorts(self, pid: str, p: Project, segments: list[Segment], db: np.ndarray, talent: str,
+               notes: list[str]) -> tuple[list[Short], float]:
+        """候補を探し、1本ずつ組み立てて審査する。落ちたものも、理由がわかるように残す。"""
+        src = shorts.Source(Path(p.video_path).resolve(), segments, db, p.source_title, talent, self.key(),
+                            self.store.root / "models")
+        self.step(pid, "ショートにする場面を探しています", 0.69)
+        found, cost = shorts.find(src, selector.script(segments, db), notes)
+        made: list[tuple[int, Short]] = []
+
+        def draw(s: Short, out: Path) -> None:
+            render.render_short(src.video, s, segments, db, out, False)
+
+        with ThreadPoolExecutor(3) as pool:
+            jobs = {pool.submit(shorts.produce, src, c, draw): i for i, c in enumerate(found)}
+            failed: Exception | None = None
+            for n, job in enumerate(as_completed(jobs), 1):
+                try:
+                    short, paid = job.result()
+                    cost += paid
+                    if short:
+                        made.append((jobs[job], short))
+                except Exception as e:  # 1本の失敗で、できたものまで捨てない
+                    log.exception("short")
+                    failed = e
+                good = sum(bool(s.verdict and s.verdict.passed) for _, s in made)
+                self.step(pid, f"ショートを作って審査しています（{n}/{len(found)}本目、合格{good}本）", 0.7 + 0.18 * n / len(found))
+            if failed and not made:
+                raise failed
+        return [s for _, s in sorted(made, key=lambda x: (not x[1].enabled, x[0]))], cost
+
     def export(self, pid: str, draft: bool, base: float) -> None:
         store, p = self.store, self.store.project(pid)
         talent = store.talent(p.talent_id)
         blocked = rights.start_blockers(talent) if draft else rights.export_blockers(talent, p)
         if blocked:
             raise UserError(" ".join(blocked))
-        if not any(s.enabled for s in p.scenes):
-            raise UserError("使う場面を1つ以上選んでください。")
+        if not draft and not any(s.enabled for s in [*p.scenes, *p.shorts]):
+            raise UserError("使うショートか場面を1つ以上選んでください。")
         if not Path(p.video_path).is_file():
             raise UserError("動画ファイルが見つかりません。移動か削除をしていないか確かめてください。")
         segments, db = self.data(pid)
         text = "下書きの動画を作っています" if draft else "完成版の動画を作っています"
         self.step(pid, text, base)
-        if not draft:
-            quiet, _, _ = signals.levels(db)
-            if p.short and timeline.length(timeline.tighten(p.short.start, p.short.end, segments, db, quiet, 0.7, 0.2)) > render.SHORT_MAX:
-                raise UserError("ショートが60秒を超えています。範囲を短くしてください。")
+        for x in p.shorts:
+            if not draft and x.enabled and shorts.size(x, segments, db) > shorts.SHORT_MAX + 0.5:
+                raise UserError(f"ショート「{''.join(x.pieces[0].headline)}」が60秒を超えています。範囲を短くしてください。")
         render.render(p, segments, db, store.dir(pid), draft, lambda x: self.step(pid, text, base + (1 - base) * x))
         def done(q: Project) -> None:
             q.status, q.step, q.progress = "ready", "できました", 1

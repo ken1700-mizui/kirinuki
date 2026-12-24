@@ -11,7 +11,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 
 from . import learn, rights
-from .models import Permission, Project, Short, Talent, UserError
+from .models import Permission, Piece, Project, Talent, Telop, UserError
 from .pipeline import DEFAULT_WHISPER, Worker
 from .store import Store, new_id
 
@@ -54,9 +54,18 @@ class SceneEdit(BaseModel):
     enabled: bool
 
 
+class ShortEdit(BaseModel):
+    id: str
+    enabled: bool
+    dark: bool
+    red: list[str] = Field(max_length=6)
+    pieces: list[Piece] = Field(min_length=1, max_length=200)
+    telops: list[Telop] = Field(max_length=300)
+
+
 class Edit(BaseModel):
     scenes: list[SceneEdit]
-    short: Short | None
+    shorts: list[ShortEdit]
     title: str = Field(max_length=100)
     captions: dict[str, str]
     source_url: str
@@ -118,7 +127,8 @@ def create_app(root: Path, start_worker: bool = True) -> FastAPI:
         size = lambda n: (folder / n).stat().st_mtime_ns if (folder / n).exists() else 0
         return {**p.model_dump(exclude={"video_path"}), "talent": talent.name,
                 "blockers": rights.export_blockers(talent, p), "description": rights.description(talent, p),
-                "files": {f"{a}-{b}": size(f"{a}-{b}.mp4") for a in ("long", "short") for b in ("draft", "final")}}
+                "files": {f"{a}-{b}": size(f"{a}-{b}.mp4") for a in ["long", *(f"short-{s.id}" for s in p.shorts)]
+                          for b in ("draft", "final")}}
 
     @app.get("/")
     def page():
@@ -199,19 +209,25 @@ def create_app(root: Path, start_worker: bool = True) -> FastAPI:
             if p.status in ("queued", "running"):
                 raise UserError("いま作業中です。終わるまでお待ちください。")
             known = {s.id: s for s in p.scenes}
-            if e.rev != p.rev or {s.id for s in e.scenes} != set(known) or len(e.scenes) != len(known):
+            clips = {s.id: s for s in p.shorts}
+            if e.rev != p.rev or {s.id for s in e.scenes} != set(known) or len(e.scenes) != len(known) \
+                    or [s.id for s in e.shorts] != list(clips):
                 raise UserError("画面が古くなっています。読み込み直してください。")
-            for s in [*e.scenes, *([e.short] if e.short else [])]:
+            for s in e.scenes:
                 if not 0 <= s.start < s.end <= p.duration + 1 or s.end - s.start < 1:
-                    name = getattr(s, "title", "") or "ショート"
-                    raise UserError(f"「{name}」の始まりと終わりの時刻を確かめてください。")
+                    raise UserError(f"「{s.title}」の始まりと終わりの時刻を確かめてください。")
+            for s in e.shorts:
+                times = [t for x in s.pieces for t in (x.start, x.end)]
+                if times != sorted(times) or times[0] < 0 or times[-1] > p.duration + 1 or any(t.end <= t.start for t in s.telops):
+                    raise UserError("ショートの時刻が正しくありません。読み込み直してください。")
             p.rev += 1
             before = p.model_dump()
             p.scenes = [known[s.id].model_copy(update=s.model_dump()) for s in e.scenes]
-            p.short, p.title, p.captions = e.short, e.title, e.captions
+            p.shorts = [clips[s.id].model_copy(update={k: getattr(s, k) for k in ("enabled", "dark", "red", "pieces", "telops")}) for s in e.shorts]
+            p.title, p.captions = e.title, e.captions
             p.note = e.note
             p.source_url, p.source_title, p.ended_at = e.source_url, e.source_title, e.ended_at
-            changed = any(before[k] != p.model_dump()[k] for k in ("scenes", "short", "captions"))
+            changed = any(before[k] != p.model_dump()[k] for k in ("scenes", "shorts", "captions"))
             # 中身を変えたら、確認のやり直しを求める
             p.reviewed = e.reviewed and not (changed and before["reviewed"])
             p.stale = p.stale or (changed and bool(p.rendered))
@@ -252,7 +268,7 @@ def create_app(root: Path, start_worker: bool = True) -> FastAPI:
     @app.get("/api/projects/{pid}/video/{name}")
     def video(pid: str, name: str, download: bool = False):
         path = store.dir(pid) / f"{name}.mp4"
-        if name not in ("long-draft", "long-final", "short-draft", "short-final") or not path.exists():
+        if not re.fullmatch(r"(long|short-[0-9a-z]+)-(draft|final)", name) or not path.exists():
             raise UserError("動画がまだありません。")
         return FileResponse(path, media_type="video/mp4", filename=f"{name}.mp4" if download else None)
 

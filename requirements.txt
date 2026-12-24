@@ -5,3 +5,4 @@ faster-whisper>=1.2,<2
 imageio-ffmpeg>=0.6
 numpy>=1.26
 pydantic>=2.7
+sherpa-onnx>=2.0,<3

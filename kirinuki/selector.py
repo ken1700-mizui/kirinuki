@@ -7,10 +7,14 @@ import numpy as np
 from pydantic import BaseModel
 
 from .claude import ask
-from .models import Scene, Segment, Short, UserError
-from .render import LONG_MAX, LONG_MIN, SHORT_MAX
+from .models import Piece, Scene, Segment, Short, UserError
+from .render import LONG_MAX, LONG_MIN
+from .shorts import SHORT_MAX
 from .signals import levels, window
 from .store import new_id
+
+
+PASS = 80  # この点に届かない場面は、長さが足りなくても使わない
 
 
 class PickedScene(BaseModel):
@@ -22,22 +26,14 @@ class PickedScene(BaseModel):
     score: int
 
 
-class PickedShort(BaseModel):
-    start_line: int
-    end_line: int
-    headline: str
-
-
 class Picked(BaseModel):
     scenes: list[PickedScene]
-    short: PickedShort | None
     titles: list[str]
 
 
 @dataclass
 class Selection:
     scenes: list[Scene]
-    short: Short | None
     titles: list[str] = field(default_factory=list)
     cost: float = 0
 
@@ -62,8 +58,9 @@ SYSTEM = """あなたは日本の配信の切り抜きを作る編集者です�
 - title：画面に出す見出し。26字以内。
 - commentary：背景や見どころを伝える編集者の一言。60字以内。文字起こしからわかることだけを書き、わからなければ空にする。
 - reason：選んだ理由。編集する人に向けて1〜2文。
-- score：0〜100。切り抜き全体に入れる価値。
-- short：60秒以内で、最初の数秒から引き込まれ、単独で意味が通る部分。なければ null。headline は22字以内。
+- score：0〜100。100万回以上再生されたにじさんじの切り抜き（1つの企画や関係の面白い所が、つっこみやオチとともに続くもの）を基準に、厳しく付ける。
+  90＝その動画の山場になれる、80＝その動画に入っていて見劣りしない、70＝よいが入れれば薄まる、50＝ふつうの会話。
+  80点未満は使われない。使える場面を増やすために点を上げない。
 - titles：動画の題名案を5つ。60字以内。"""
 
 
@@ -97,11 +94,11 @@ def valid_scenes(picked: Picked, segments: list[Segment]) -> list[Scene]:
 
 
 def choose_draft(scenes: list[Scene], measure: Callable[[float, float], float]) -> None:
-    """点数の高い順に、間を詰めた後の合計が10分を超えるまで採用する。20分は超えない。"""
+    """基準に届いた場面だけを、点数の高い順に、間を詰めた後の合計が10分を超えるまで採用する。20分は超えない。"""
     total = 0.0
     for s in sorted(scenes, key=lambda s: -s.score):
         size = measure(s.start, s.end)
-        s.enabled = s.suggested = total < LONG_MIN and total + size <= LONG_MAX
+        s.enabled = s.suggested = s.score >= PASS and total < LONG_MIN and total + size <= LONG_MAX
         if s.enabled:
             total += size
 
@@ -112,13 +109,16 @@ def fit_short(start: float, end: float, headline: str, segments: list[Segment],
     ends = [s.end for s in segments if start < s.end <= end]
     while ends:
         if measure(start, ends[-1]) <= SHORT_MAX - 0.5:
-            return Short(start=start, end=ends[-1], headline=headline) if ends[-1] - start >= 3 else None
+            if ends[-1] - start < 3:
+                return None
+            lines = [headline[i:i + 10] for i in range(0, min(len(headline), 30), 10)]
+            return Short(id=new_id(), pieces=[Piece(start=start, end=ends[-1], headline=lines)])
         ends.pop()
     return None
 
 
 def with_claude(segments: list[Segment], db: np.ndarray, title: str, talent: str, rules: list[str], notes: list[str],
-                api_key: str, measure_short: Callable[[float, float], float]) -> Selection:
+                api_key: str) -> Selection:
     learned = "\n".join(f"- {r}" for r in rules)
     prompt = (f"配信者：{talent}\n配信の題名：{title}\n"
               + (f"\nこの編集者の好み（過去の採用・不採用から）\n{learned}\n" if learned else "")
@@ -126,17 +126,11 @@ def with_claude(segments: list[Segment], db: np.ndarray, title: str, talent: str
                  + "\n".join(f"- {n}" for n in notes) + "\n" if notes else "")
               + f"\n文字起こし\n<transcript>\n{script(segments, db)}\n</transcript>\n\n場面を選んでください。")
     picked, cost = ask(api_key, SYSTEM, prompt, Picked)
-    scenes = valid_scenes(picked, segments)
-    if not scenes:
-        raise UserError("使えそうな場面が見つかりませんでした。別の動画か、「やり直す」で試してください。")
-    short = None
-    if (c := picked.short) and 0 <= c.start_line <= c.end_line < len(segments):
-        short = fit_short(segments[c.start_line].start, segments[c.end_line].end, c.headline, segments, measure_short)
-    return Selection(scenes, short, [t for t in picked.titles if t.strip()][:5], cost)
+    return Selection(valid_scenes(picked, segments), [t for t in picked.titles if t.strip()][:5], cost)
 
 
 def without_ai(segments: list[Segment], db: np.ndarray, title: str,
-               measure_short: Callable[[float, float], float]) -> Selection:
+               measure_short: Callable[[float, float], float]) -> tuple[Selection, list[Short]]:
     """お試し用。声の大きいところの前後を選ぶだけで、話の中身は見ない。"""
     power = [float(np.percentile(w, 90)) if len(w := window(db, s.start, s.end)) else -99 for s in segments]
     scenes: list[Scene] = []
@@ -150,11 +144,11 @@ def without_ai(segments: list[Segment], db: np.ndarray, title: str,
         if end - start < 3 or any(start < s.end and s.start < end for s in scenes):
             continue
         scenes.append(Scene(id=new_id(), start=start, end=end, title=peak.text[:26],
-                            reason="声が大きくなった場面です（AIなしのお試し）。", score=max(1, 90 - 5 * len(scenes))))
+                            reason="声が大きくなった場面です（AIなしのお試し）。", score=max(PASS, 95 - len(scenes))))
         if len(scenes) == 15:
             break
     if not scenes:
         raise UserError("動画が短すぎて、場面を選べませんでした。")
     best = scenes[0]
     short = fit_short(best.start, best.end, best.title[:22], segments, measure_short)
-    return Selection(sorted(scenes, key=lambda s: s.start), short, [f"{title}の見どころ"[:60]])
+    return Selection(sorted(scenes, key=lambda s: s.start), [f"{title}の見どころ"[:60]]), [short] if short else []

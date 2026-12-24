@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 from typing import TypeVar
 
 import anthropic
@@ -12,7 +13,11 @@ PRICE_IN, PRICE_OUT = 4 / 1e6, 20 / 1e6  # ドル。目安の表示用
 T = TypeVar("T", bound=BaseModel)
 
 
-def ask(api_key: str, system: str, prompt: str, shape: type[T]) -> tuple[T, float]:
+def picture(jpeg: bytes) -> dict:
+    return {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": base64.b64encode(jpeg).decode()}}
+
+
+def ask(api_key: str, system: str, prompt: str | list[dict], shape: type[T]) -> tuple[T, float]:
     """決まった形の答えと、おおよその料金（ドル）を返す。形がくずれたときは1回だけ聞き直す。"""
     cost = 0.0
     try:

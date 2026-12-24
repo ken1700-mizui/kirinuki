@@ -19,7 +19,6 @@ class Style:
 
 
 LONG = Style(1920, 1080, 76, 22, 60)
-SHORT = Style(1080, 1920, 84, 11, 380)
 
 
 def safe(text: str) -> str:
@@ -54,13 +53,17 @@ def words_of(s: Segment, override: str | None) -> list[Word]:
     return [Word(start=s.start + i * step, end=s.start + (i + 1) * step, text=c) for i, c in enumerate(text)]
 
 
-def captions(segments: list[Segment], edits: dict[str, str], cuts: list[Cut], chars: int) -> list[tuple[float, float, str]]:
+def captions(segments: list[Segment], edits: dict[str, str], cuts: list[Cut], chars: int,
+             source_time: bool = False) -> list[tuple[float, float, str]]:
+    """source_time は、つないだ後でなく元動画の時刻で返す。"""
     first, last = cuts[0][0], cuts[-1][1]
     out: list[tuple[float, float, str]] = []
 
     def flush(group: list[Word]) -> None:
         text = "".join(w.text for w in group).strip()
         a, b = to_output(group[0].start, cuts), to_output(group[-1].end, cuts)
+        if source_time and text and b > a:
+            a, b = max(first, group[0].start), min(last, group[-1].end)
         if text and b > a:
             out.append((a, b, text))
 
@@ -82,7 +85,7 @@ def captions(segments: list[Segment], edits: dict[str, str], cuts: list[Cut], ch
     # 短すぎる字幕は、次の字幕の手前まで延ばして読めるようにする
     fixed = []
     for i, (a, b, text) in enumerate(out):
-        limit = out[i + 1][0] if i + 1 < len(out) else to_output(last, cuts)
+        limit = out[i + 1][0] if i + 1 < len(out) else last if source_time else to_output(last, cuts)
         fixed.append((a, max(min(b, limit), min(limit, a + 0.9)), text))
     return [c for c in fixed if c[1] > c[0]]
 
@@ -97,16 +100,14 @@ def ass(style: Style, lines: list[tuple[float, float, str]], total: float, headi
         return (f"Style: {name},Noto Sans JP,{size},{color},&H000000FF,&H00201814,&H00201814,-1,0,0,0,100,100,0,0,"
                 f"{border},{outline},0,{align},60,60,{margin},1")
 
-    vertical = style.height > style.width
-    top = 250 if vertical else 44
     out = [
         "[Script Info]", "ScriptType: v4.00+", f"PlayResX: {style.width}", f"PlayResY: {style.height}",
         "WrapStyle: 2", "ScaledBorderAndShadow: yes", "", "[V4+ Styles]",
         "Format: Name,Fontname,Fontsize,PrimaryColour,SecondaryColour,OutlineColour,BackColour,Bold,Italic,Underline,"
         "StrikeOut,ScaleX,ScaleY,Spacing,Angle,BorderStyle,Outline,Shadow,Alignment,MarginL,MarginR,MarginV,Encoding",
         row("Say", style.size, "&H00FFFFFF", 1, 7, 2, style.margin),
-        row("Head", 88 if vertical else 52, "&H00FFFFFF", 3, 14, 8 if vertical else 7, top),
-        row("Note", 48, "&H00BFF3FF", 3, 14, 8 if vertical else 7, top + (290 if vertical else 104)),
+        row("Head", 52, "&H00FFFFFF", 3, 14, 7, 44),
+        row("Note", 48, "&H00BFF3FF", 3, 14, 7, 148),
         row("Draft", 40, "&H60FFFFFF", 1, 3, 9, 20),
         "", "[Events]", "Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text",
     ]
@@ -115,9 +116,9 @@ def ass(style: Style, lines: list[tuple[float, float, str]], total: float, headi
         out.append(f"Dialogue: 0,{stamp(a)},{stamp(b)},{name},,0,0,0,,{text}")
 
     if heading.strip():
-        say(0, total, "Head", wrap(heading, 11 if vertical else 26))
+        say(0, total, "Head", wrap(heading, 26))
     if commentary.strip():
-        say(0, min(total, max(4.0, len(commentary) / 7)), "Note", wrap(commentary, 20 if vertical else 32))
+        say(0, min(total, max(4.0, len(commentary) / 7)), "Note", wrap(commentary, 32))
     for a, b, text in lines:
         say(a, b, "Say", wrap(text, style.chars))
     if draft:

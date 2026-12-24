@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
-from kirinuki import media, render, selector
+from kirinuki import media, render, selector, shorts
 from kirinuki.models import Project, Scene, Segment
 from kirinuki.server import create_app
 
@@ -56,7 +56,7 @@ def test_edit_after_review_needs_new_review_and_delete_keeps_original(client, tm
     p = Project(id="a" * 12, talent_id=tid, video_path=str(video), created_at="1", duration=100, status="ready",
                 rendered="draft", reviewed=True, scenes=[Scene(id="s", start=0, end=20, title="t", enabled=True)])
     client.app.state.store.save(p)
-    body = dict(scenes=[dict(id="s", start=0, end=30, title="t", commentary="", enabled=True)], short=None, title="",
+    body = dict(scenes=[dict(id="s", start=0, end=30, title="t", commentary="", enabled=True)], shorts=[], title="",
                 captions={}, source_url="", source_title="", ended_at="", reviewed=True, note="", rev=0)
     got = client.put("/api/projects/" + p.id, json=body, headers=H).json()
     assert got["reviewed"] is False and got["stale"] is True and got["rev"] == 1
@@ -83,17 +83,18 @@ def test_practice_loop_keeps_every_judgement(client, tmp_path, monkeypatch):
 
     def pick(segments, db, title, name, rules, notes, *rest):
         given.append(notes)
-        scenes = [Scene(id=f"r{len(given)}", start=0, end=20, title="t", score=50)]
-        return selector.Selection(scenes, None, [], 0.5)
+        scenes = [Scene(id=f"r{len(given)}", start=0, end=20, title="t", score=85)]
+        return selector.Selection(scenes, [], 0.5)
 
     monkeypatch.setattr(selector, "with_claude", pick)
+    monkeypatch.setattr(shorts, "find", lambda *a: ([], 0.1))
     worker.run(pid, "make")
 
     def save(enabled, note):
         p = client.get(f"/api/projects/{pid}").json()
         scenes = [{**{k: s[k] for k in ("id", "start", "end", "title", "commentary")}, "enabled": enabled} for s in p["scenes"]]
-        body = {**{k: p[k] for k in ("short", "title", "captions", "source_url", "source_title", "ended_at", "reviewed", "rev")},
-                "scenes": scenes, "note": note}
+        body = {**{k: p[k] for k in ("title", "captions", "source_url", "source_title", "ended_at", "reviewed", "rev")},
+                "scenes": scenes, "shorts": [], "note": note}
         assert client.put(f"/api/projects/{pid}", json=body, headers=H).status_code == 200
 
     def feedback():

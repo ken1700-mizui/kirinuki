@@ -42,8 +42,8 @@ def export_blockers(t: Talent, p: Project, now: datetime | None = None) -> list[
         opens = ended + timedelta(hours=t.embargo_hours)
         if (now or datetime.now(timezone.utc)) < opens:
             out.append(f"投稿できるのは {opens.astimezone():%Y年%m月%d日 %H:%M} からです。")
-    if not any(s.enabled for s in p.scenes):
-        out.append("使う場面を1つ以上選んでください。")
+    if not any(s.enabled for s in [*p.scenes, *p.shorts]):
+        out.append("使うショートか場面を1つ以上選んでください。")
     if not p.reviewed:
         out.append("字幕と場面を見直して、確認のチェックを入れてください。")
     return out

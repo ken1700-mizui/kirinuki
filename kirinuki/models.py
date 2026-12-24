@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 Permission = Literal["yes", "no", "unknown"]
 
@@ -37,11 +37,41 @@ class Scene(BaseModel):
     suggested: bool = False  # AIが最初に採用したか。人の判断と比べて学ぶために残す
 
 
-class Short(BaseModel):
+class Piece(BaseModel):
+    """ショートに使う区間。題名が空なら、前の区間の題名を出し続ける。"""
+
     start: float
     end: float
-    headline: str
-    layout: Literal["fit", "left", "center", "right"] = "fit"
+    headline: list[str] = []  # 1〜3行
+    x: float = Field(0.5, ge=0, le=1)  # 映像のどこを中心に映すか
+    y: float = Field(0.5, ge=0, le=1)
+    zoom: float = Field(1, ge=1, le=4)
+
+
+class Telop(BaseModel):
+    start: float
+    end: float
+    text: str = Field(max_length=80)
+    style: Literal["say", "big", "note", "aside"] = "say"  # せりふ、強いせりふ、※補足、編集者の一言
+    speaker: int = 0
+
+
+class Verdict(BaseModel):
+    passed: bool
+    scores: dict[str, int] = {}
+    summary: str = ""
+    problems: list[str] = []
+
+
+class Short(BaseModel):
+    id: str
+    premise: str = ""  # 何が面白いかを一文で
+    pieces: list[Piece]
+    telops: list[Telop] = []  # 空なら、文字起こしをそのまま字幕にする
+    red: list[str] = []  # 題名の中で赤くする言葉
+    dark: bool = False
+    verdict: Verdict | None = None  # AIの審査。AIなしのお試しでは付かない
+    enabled: bool = True
 
 
 class Talent(BaseModel):
@@ -74,7 +104,7 @@ class Project(BaseModel):
     error: str = ""
     duration: float = 0
     scenes: list[Scene] = []
-    short: Short | None = None
+    shorts: list[Short] = []
     titles: list[str] = []
     title: str = ""
     captions: dict[str, str] = Field(default_factory=dict)  # 字幕番号 → 直した文
@@ -87,3 +117,12 @@ class Project(BaseModel):
     rendered: Literal["", "draft", "final"] = ""
     stale: bool = False  # 書き出した後に編集した
     cost_usd: float = 0
+
+    @model_validator(mode="before")
+    @classmethod
+    def from_first_version(cls, data: dict) -> dict:
+        """前の版は、ショートを1本だけ別の形で持っていた。"""
+        if isinstance(data, dict) and "shorts" not in data and (old := data.get("short")):
+            piece = {"start": old["start"], "end": old["end"], "headline": [old["headline"]]}
+            data = {**data, "shorts": [{"id": "first", "pieces": [piece]}]}
+        return data

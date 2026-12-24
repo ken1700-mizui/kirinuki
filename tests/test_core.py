@@ -104,15 +104,19 @@ def test_bad_ai_ranges_are_dropped():
 
 
 def test_draft_length():
-    scenes = [Scene(id=str(i), start=i * 300, end=i * 300 + 290, title="", score=i) for i in range(10)]
+    scenes = [Scene(id=str(i), start=i * 300, end=i * 300 + 290, title="", score=85 + i) for i in range(10)]
     selector.choose_draft(scenes, lambda a, b: b - a)
     assert [s.id for s in scenes if s.enabled] == ["7", "8", "9"]
+    for s in scenes:  # 長さが足りなくても、基準に届かない場面では埋めない
+        s.score -= 13
+    selector.choose_draft(scenes, lambda a, b: b - a)
+    assert [s.id for s in scenes if s.enabled] == ["8", "9"]
 
 
 def test_short_fits_60_seconds():
     s = [seg(i, i * 10, i * 10 + 9) for i in range(12)]
     got = selector.fit_short(0, 119, "h", s, lambda a, b: b - a)
-    assert got.end == 59
+    assert got.pieces[0].end == 59
 
 
 def test_transcript_loops_are_removed():
@@ -180,7 +184,7 @@ def test_notes_are_used_right_away_and_reach_the_prompt(tmp_path, monkeypatch):
     seen = []
     monkeypatch.setattr(selector, "ask", lambda *a: (seen.append(a[2]), (picked((0, 3, 50)), 0))[1])
     s = [seg(i, i * 10, i * 10 + 9) for i in range(10)]
-    selector.with_claude(s, np.zeros(1000), "題", "n", [], [n["text"] for n in learn.notes(store)], "", lambda a, b: b - a)
+    selector.with_claude(s, np.zeros(1000), "題", "n", [], [n["text"] for n in learn.notes(store)], "")
     assert "オチの後が 長い" in seen[0]
     store.save_talent(Talent(id="t", name="n", ai="no"))
     assert learn.notes(store) == []
